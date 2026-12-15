@@ -14,7 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 _MAX_ANALYSIS_ATTEMPTS = 3
@@ -42,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.encryption import EncryptionError, decrypt
 from app.db.models import Batch, Call, CallAnalysis, ClientConfig
+from app.services.date_resolver import COUNTRY_RULES
 from app.services.dispositions import resolve_disposition
 from app.services.workflows import (
     DEFAULT_WORKFLOW_CODE,
@@ -59,6 +61,20 @@ STATUS_CLASSIFIER_MODEL = "status-classifier/v1"
 # ── Outcome taxonomy ─────────────────────────────────────────────────────────
 
 URGENCY_LEVELS = frozenset({"low", "medium", "high"})
+
+NOT_INTERESTED_REASONS = (
+    "high_cost",
+    "distance_problem",
+    "not_required_anymore",
+    "other_facility",
+    "done_elsewhere",
+    "admitted_elsewhere",
+    "other",
+)
+_REASON_OUTCOMES = frozenset({"declined", "done_elsewhere"})
+_BOOKING_OUTCOME = "scheduled_booking"
+_MAX_DAYS_AHEAD = COUNTRY_RULES["IN"].max_days_ahead
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 _DEFAULT_MODELS = {"anthropic": "claude-haiku-4-5-20251001", "openai": "gpt-5.6-luna"}
 
@@ -218,6 +234,15 @@ escalation. Include denied symptoms as "[symptom] (denied)".
 - requests: concrete asks the patient (or whoever answered) made — not the agent's own questions or offers
 - summary: 2-3 sentences, crux first. Sentence 1: the decision point — what the agent offered or asked at the key moment and how the respondent answered (accepted / refused / deferred / reported a symptom), briefly quoting their decisive words translated to English when intent is subtle. Sentence 2: the concrete next step (date booked, callback promised, escalation reason, or none). Mention who answered only if it wasn't the patient. Skip greetings, introductions, and identity checks.
 - reason: Why you chose this call_outcome. One sentence.
+- follow_up_date / appointment_date / appointment_time / not_interested_reason: \
+fill ONLY when the patient agreed to a specific day, time or reason; otherwise null.
+  Resolve relative phrases ("Monday", "kal", "parso", "next Friday") against the \
+CALL DATE (IST) given in the input. Vague answers ("baad mein", "dekhte hain") \
+give null. Never invent a date, time or reason.
+  follow_up_date: the day the patient agreed to be called back or to visit.
+  appointment_date / appointment_time: only for scheduled_booking, the fixed \
+booked day and the 24h IST time if one was fixed.
+  not_interested_reason: only for declined or done_elsewhere, the patient's stated reason.
 
 OUTPUT LANGUAGE: Write summary, reason, requests and symptoms_reported in ENGLISH, whatever language the call was in. Translate what was said; do not transliterate or copy non-English text."""
 
@@ -376,6 +401,34 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                     "items": {"type": "string"},
                     "description": "Symptoms the patient mentioned, if any, in English.",
                 },
+                "follow_up_date": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "YYYY-MM-DD day the patient agreed to be called back or to "
+                        "visit; null if no specific day was agreed."
+                    ),
+                },
+                "appointment_date": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "YYYY-MM-DD fixed booked day; only for scheduled_booking, "
+                        "else null."
+                    ),
+                },
+                "appointment_time": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "HH:MM 24h IST if a time was fixed for the booking, else null."
+                    ),
+                },
+                "not_interested_reason": {
+                    "type": ["string", "null"],
+                    "enum": [*NOT_INTERESTED_REASONS, None],
+                    "description": (
+                        "Patient's reason; only when call_outcome is declined or "
+                        "done_elsewhere, else null."
+                    ),
+                },
             },
             "additionalProperties": False,
             "required": [
@@ -386,6 +439,10 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                 "urgency",
                 "confidence",
                 "symptoms_reported",
+                "follow_up_date",
+                "appointment_date",
+                "appointment_time",
+                "not_interested_reason",
             ],
         },
     }
@@ -460,8 +517,20 @@ def _get_openai_client(api_key: str) -> Any:
 # ── Provider call helpers ─────────────────────────────────────────────────────
 
 
+def _call_date_ist(call: Call) -> date:
+    offset = timedelta(minutes=COUNTRY_RULES["IN"].utc_offset_minutes)
+    created = call.created_at or datetime.now(timezone.utc)
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (created + offset).date()
+
+
 def _build_user_content(call: Call) -> str:
-    parts = [f"TRANSCRIPT:\n{call.transcript}"]
+    call_date = _call_date_ist(call)
+    parts = [
+        f"CALL DATE (IST): {call_date.isoformat()} ({call_date.strftime('%A')})",
+        f"TRANSCRIPT:\n{call.transcript}",
+    ]
     if call.extracted_data:
         parts.append(f"EXTRACTED DATA:\n{json.dumps(call.extracted_data, indent=2)}")
     return "\n\n".join(parts)
@@ -537,6 +606,52 @@ async def _call_openai(
     if not isinstance(parsed, dict):
         raise ValueError("OpenAI response was not a JSON object")
     return parsed
+
+
+# ── Date / reason validation ──────────────────────────────────────────────────
+
+
+def _valid_date(value: Any, call_date: date) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    if call_date <= parsed <= call_date + timedelta(days=_MAX_DAYS_AHEAD):
+        return parsed
+    return None
+
+
+def _valid_time(value: Any) -> str | None:
+    if isinstance(value, str) and _TIME_RE.match(value):
+        return value
+    return None
+
+
+def _valid_reason(value: Any) -> str | None:
+    return value if value in NOT_INTERESTED_REASONS else None
+
+
+def _extract_human_fields(
+    result: dict[str, Any], call_outcome: str, call_date: date
+) -> dict[str, Any]:
+    """Validated follow-up / appointment / reason fields; invalid values become None."""
+    booked = call_outcome == _BOOKING_OUTCOME
+    return {
+        "follow_up_date": _valid_date(result.get("follow_up_date"), call_date),
+        "appointment_date": (
+            _valid_date(result.get("appointment_date"), call_date) if booked else None
+        ),
+        "appointment_time": (
+            _valid_time(result.get("appointment_time")) if booked else None
+        ),
+        "not_interested_reason": (
+            _valid_reason(result.get("not_interested_reason"))
+            if call_outcome in _REASON_OUTCOMES
+            else None
+        ),
+    }
 
 
 # ── Core analysis ─────────────────────────────────────────────────────────────
@@ -683,6 +798,10 @@ async def analyze_call(
         float(confidence) if isinstance(confidence, (int, float)) else None
     )
     analysis.symptoms_reported = result.get("symptoms_reported") or []
+    for field, value in _extract_human_fields(
+        result, call_outcome, _call_date_ist(call)
+    ).items():
+        setattr(analysis, field, value)
     analysis.model_used = model_tag
     analysis.analyzed_at = now
     analysis.raw_llm_response = result
@@ -734,6 +853,10 @@ async def classify_by_status(
         f"Auto-classified from terminal status '{call.status}' (no transcript)."
     )
     analysis.requests = []
+    analysis.follow_up_date = None
+    analysis.appointment_date = None
+    analysis.appointment_time = None
+    analysis.not_interested_reason = None
     analysis.model_used = STATUS_CLASSIFIER_MODEL
     analysis.analyzed_at = now
     analysis.raw_llm_response = {"source": "status_classifier", "status": call.status}
