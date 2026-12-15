@@ -371,6 +371,15 @@ Returns full call record including transcript, analysis, extracted data,
 recording URL, cost, duration, `patient_ref` (if set), `retry_count`, and
 `error_message` (if the call failed).
 
+The `analysis` object also carries four optional keys, `null` when unknown:
+`follow_up_date` (`YYYY-MM-DD`, the day the patient agreed to be called back
+or to visit), `appointment_date` (`YYYY-MM-DD`) and `appointment_time`
+(`HH:MM`, 24h IST) for a `scheduled_booking`, and `not_interested_reason`
+(`high_cost`, `distance_problem`, `not_required_anymore`, `other_facility`,
+`done_elsewhere`, `admitted_elsewhere` or `other`) for a `declined` or
+`done_elsewhere` call. Relative phrases are resolved against the call date in
+IST; dates before the call date or more than 366 days ahead are dropped.
+
 ### `POST /v1/calls/{execution_id}/stop` — stop in-flight call
 
 ### `POST /v1/calls/{execution_id}/analyze` — run LLM analysis
@@ -750,9 +759,21 @@ X-Webhook-Signature: sha256=<hex hmac>
   "recording_url": "https://.../recording.mp3",
   "cost": 0.15,
   "duration": 42.5,
-  "hangup_reason": "user_hangup"
+  "hangup_reason": "user_hangup",
+  "analysis": {
+    "call_outcome": "scheduled_booking",
+    "summary": "...",
+    "follow_up_date": null,
+    "appointment_date": "2026-12-21",
+    "appointment_time": "11:30",
+    "not_interested_reason": null
+  }
 }
 ```
+
+`analysis` is `null` when classification could not run. It also carries the
+other classified fields (`disposition_status`, `urgency`, `confidence`, ...);
+the four date/reason keys are optional and `null` when unknown (see §8).
 
 `turing_batch_id` is the same `batch_id` you got from `POST /v1/batches` —
 use it to correlate the callback with your campaign.
