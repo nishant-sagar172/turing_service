@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -31,6 +31,10 @@ class CallAnalysisResult(BaseModel):
     urgency: str | None = None
     confidence: float | None = None
     symptoms_reported: list[str] | None = None
+    follow_up_date: date | None = None
+    appointment_date: date | None = None
+    appointment_time: str | None = None
+    not_interested_reason: str | None = None
     model_used: str | None
     analyzed_at: datetime | None
 
@@ -55,6 +59,10 @@ class CallAnalysisResult(BaseModel):
             urgency=analysis.urgency,
             confidence=analysis.confidence,
             symptoms_reported=analysis.symptoms_reported or [],
+            follow_up_date=analysis.follow_up_date,
+            appointment_date=analysis.appointment_date,
+            appointment_time=analysis.appointment_time,
+            not_interested_reason=analysis.not_interested_reason,
             model_used=analysis.model_used,
             analyzed_at=analysis.analyzed_at,
         )

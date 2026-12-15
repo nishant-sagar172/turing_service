@@ -60,6 +60,16 @@ def build_outcome(
             "urgency": analysis.urgency,
             "confidence": analysis.confidence,
             "symptoms_reported": analysis.symptoms_reported or [],
+            "follow_up_date": (
+                analysis.follow_up_date.isoformat() if analysis.follow_up_date else None
+            ),
+            "appointment_date": (
+                analysis.appointment_date.isoformat()
+                if analysis.appointment_date
+                else None
+            ),
+            "appointment_time": analysis.appointment_time,
+            "not_interested_reason": analysis.not_interested_reason,
             "model_used": analysis.model_used,
             "analyzed_at": (
                 analysis.analyzed_at.isoformat() if analysis.analyzed_at else None
