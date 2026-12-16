@@ -384,6 +384,7 @@ class CallAnalysis(TimestampMixin, Base):
     appointment_date: Mapped[date | None] = mapped_column(Date)
     appointment_time: Mapped[str | None] = mapped_column(String(5))
     not_interested_reason: Mapped[str | None] = mapped_column(String(40))
+    do_not_call: Mapped[bool | None] = mapped_column(Boolean)
     model_used: Mapped[str | None] = mapped_column(String(128))
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     raw_llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
