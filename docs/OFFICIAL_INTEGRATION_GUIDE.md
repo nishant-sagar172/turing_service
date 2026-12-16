@@ -375,14 +375,29 @@ The `analysis` object also carries four optional keys, `null` when unknown:
 `follow_up_date` (`YYYY-MM-DD`, the day the patient agreed to be called back
 or to visit), `appointment_date` (`YYYY-MM-DD`) and `appointment_time`
 (`HH:MM`, 24h IST) for a `scheduled_booking`, and `not_interested_reason`
-(`high_cost`, `distance_problem`, `not_required_anymore`, `other_facility`,
-`done_elsewhere`, `admitted_elsewhere` or `other`) for a `declined` or
-`done_elsewhere` call. Relative phrases are resolved against the call date in
+(`cost`, `distance`, `done_elsewhere`, `doctor_preference`, `not_needed`,
+`recovered` or `other`; any other value is stored as `other`) for a `declined`
+or `done_elsewhere` call. Older calls may carry earlier free-text values. Relative phrases are resolved against the call date in
 IST; dates before the call date or more than 366 days ahead are dropped.
 
 `analysis.do_not_call` is `true` only when the patient clearly asked not to be
 called again (not for "busy" or "call later"), otherwise `false` (`null` on
 calls analysed before this key existed).
+
+Seven more optional keys, `null` unless the caller clearly said so (`null` on
+calls analysed before they existed). Date-times are ISO 8601 with the IST
+offset (e.g. `2026-12-21T16:00:00+05:30`), resolved against the call date in
+IST; values in the past or more than 366 days ahead are dropped.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `callback_at` | date-time | When the person asked to be called back (distinct from `follow_up_date`, a day to visit) |
+| `preferred_appointment_at` | date-time | When the person asked for an appointment that was not fixed (booked ones use `appointment_date` / `appointment_time`) |
+| `preferred_doctor` | string | Doctor the person asked for, as said |
+| `reschedule_requested` | boolean | The person wants to move an existing appointment (`false` otherwise) |
+| `reschedule_to` | date-time | When they want it moved to, if stated |
+| `deceased_reported` | boolean | A relative clearly said the patient has passed away (`false` otherwise) |
+| `estimate_amount` | number | A cost or estimate figure the person stated; never computed |
 
 ### `POST /v1/calls/{execution_id}/stop` — stop in-flight call
 
@@ -771,7 +786,14 @@ X-Webhook-Signature: sha256=<hex hmac>
     "appointment_date": "2026-12-21",
     "appointment_time": "11:30",
     "not_interested_reason": null,
-    "do_not_call": false
+    "do_not_call": false,
+    "callback_at": null,
+    "preferred_appointment_at": null,
+    "preferred_doctor": null,
+    "reschedule_requested": false,
+    "reschedule_to": null,
+    "deceased_reported": false,
+    "estimate_amount": null
   }
 }
 ```
