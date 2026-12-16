@@ -70,6 +70,7 @@ def build_outcome(
             ),
             "appointment_time": analysis.appointment_time,
             "not_interested_reason": analysis.not_interested_reason,
+            "do_not_call": analysis.do_not_call,
             "model_used": analysis.model_used,
             "analyzed_at": (
                 analysis.analyzed_at.isoformat() if analysis.analyzed_at else None

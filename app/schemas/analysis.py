@@ -35,6 +35,7 @@ class CallAnalysisResult(BaseModel):
     appointment_date: date | None = None
     appointment_time: str | None = None
     not_interested_reason: str | None = None
+    do_not_call: bool | None = None
     model_used: str | None
     analyzed_at: datetime | None
 
@@ -63,6 +64,7 @@ class CallAnalysisResult(BaseModel):
             appointment_date=analysis.appointment_date,
             appointment_time=analysis.appointment_time,
             not_interested_reason=analysis.not_interested_reason,
+            do_not_call=analysis.do_not_call,
             model_used=analysis.model_used,
             analyzed_at=analysis.analyzed_at,
         )

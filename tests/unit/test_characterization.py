@@ -192,6 +192,7 @@ def test_analysis_result_maps_none_requests_and_symptoms_to_empty_lists() -> Non
         appointment_date=None,
         appointment_time=None,
         not_interested_reason=None,
+        do_not_call=None,
         model_used="openai/gpt-5.6-luna",
         analyzed_at=None,
     )
@@ -235,6 +236,7 @@ def test_analysis_result_passes_through_pre_disposition_rows() -> None:
         appointment_date=None,
         appointment_time=None,
         not_interested_reason=None,
+        do_not_call=None,
         model_used="status-classifier/v1",
         analyzed_at=None,
     )
