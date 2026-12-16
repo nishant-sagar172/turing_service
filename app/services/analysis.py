@@ -243,6 +243,9 @@ give null. Never invent a date, time or reason.
   appointment_date / appointment_time: only for scheduled_booking, the fixed \
 booked day and the 24h IST time if one was fixed.
   not_interested_reason: only for declined or done_elsewhere, the patient's stated reason.
+- do_not_call: true ONLY when the patient or respondent clearly asks not to be \
+called again or to stop the calls (e.g. "don't call me again", "phone mat karo"). \
+A busy, call-later or "not now" response is NOT a do-not-call request. Otherwise false.
 
 OUTPUT LANGUAGE: Write summary, reason, requests and symptoms_reported in ENGLISH, whatever language the call was in. Translate what was said; do not transliterate or copy non-English text."""
 
@@ -429,6 +432,13 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                         "done_elsewhere, else null."
                     ),
                 },
+                "do_not_call": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if the respondent clearly asked not to be "
+                        "called again; false for busy / later / not now."
+                    ),
+                },
             },
             "additionalProperties": False,
             "required": [
@@ -443,6 +453,7 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                 "appointment_date",
                 "appointment_time",
                 "not_interested_reason",
+                "do_not_call",
             ],
         },
     }
@@ -651,6 +662,7 @@ def _extract_human_fields(
             if call_outcome in _REASON_OUTCOMES
             else None
         ),
+        "do_not_call": result.get("do_not_call") is True,
     }
 
 
@@ -857,6 +869,7 @@ async def classify_by_status(
     analysis.appointment_date = None
     analysis.appointment_time = None
     analysis.not_interested_reason = None
+    analysis.do_not_call = False
     analysis.model_used = STATUS_CLASSIFIER_MODEL
     analysis.analyzed_at = now
     analysis.raw_llm_response = {"source": "status_classifier", "status": call.status}
