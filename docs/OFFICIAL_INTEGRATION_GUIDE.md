@@ -380,6 +380,10 @@ or to visit), `appointment_date` (`YYYY-MM-DD`) and `appointment_time`
 `done_elsewhere` call. Relative phrases are resolved against the call date in
 IST; dates before the call date or more than 366 days ahead are dropped.
 
+`analysis.do_not_call` is `true` only when the patient clearly asked not to be
+called again (not for "busy" or "call later"), otherwise `false` (`null` on
+calls analysed before this key existed).
+
 ### `POST /v1/calls/{execution_id}/stop` — stop in-flight call
 
 ### `POST /v1/calls/{execution_id}/analyze` — run LLM analysis
@@ -766,7 +770,8 @@ X-Webhook-Signature: sha256=<hex hmac>
     "follow_up_date": null,
     "appointment_date": "2026-12-21",
     "appointment_time": "11:30",
-    "not_interested_reason": null
+    "not_interested_reason": null,
+    "do_not_call": false
   }
 }
 ```
