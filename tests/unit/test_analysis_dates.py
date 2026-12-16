@@ -138,12 +138,12 @@ def test_tool_schema_has_four_required_nullable_fields() -> None:
     assert reason[1] == {"type": "null"}
     assert reason[0]["type"] == "string"
     assert set(reason[0]["enum"]) == {
-        "high_cost",
-        "distance_problem",
-        "not_required_anymore",
-        "other_facility",
+        "cost",
+        "distance",
         "done_elsewhere",
-        "admitted_elsewhere",
+        "doctor_preference",
+        "not_needed",
+        "recovered",
         "other",
     }
 
@@ -256,29 +256,29 @@ async def test_reason_kept_for_declined_and_done_elsewhere(
     monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     a, _ = await _analyze(
-        monkeypatch, {"call_outcome": outcome, "not_interested_reason": "high_cost"}
+        monkeypatch, {"call_outcome": outcome, "not_interested_reason": "cost"}
     )
-    assert a.not_interested_reason == "high_cost"
+    assert a.not_interested_reason == "cost"
 
 
 @pytest.mark.asyncio
 async def test_reason_null_for_other_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
     a, _ = await _analyze(
         monkeypatch,
-        {"call_outcome": "follow_up", "not_interested_reason": "high_cost"},
+        {"call_outcome": "follow_up", "not_interested_reason": "cost"},
     )
     assert a.not_interested_reason is None
 
 
 @pytest.mark.asyncio
-async def test_reason_outside_enum_becomes_null(
+async def test_reason_outside_enum_becomes_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     a, _ = await _analyze(
         monkeypatch,
         {"call_outcome": "declined", "not_interested_reason": "too_busy"},
     )
-    assert a.not_interested_reason is None
+    assert a.not_interested_reason == "other"
     assert a.call_outcome == "declined"
 
 
