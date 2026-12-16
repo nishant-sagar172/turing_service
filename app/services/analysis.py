@@ -15,6 +15,7 @@ import asyncio
 import calendar
 import json
 import logging
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -44,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.encryption import EncryptionError, decrypt
 from app.db.models import Batch, Call, CallAnalysis, ClientConfig
-from app.services.date_resolver import COUNTRY_RULES
+from app.services.date_resolver import COUNTRY_RULES, to_ist
 from app.services.dispositions import resolve_disposition
 from app.services.workflows import (
     DEFAULT_WORKFLOW_CODE,
@@ -64,14 +65,16 @@ STATUS_CLASSIFIER_MODEL = "status-classifier/v1"
 URGENCY_LEVELS = frozenset({"low", "medium", "high"})
 
 NOT_INTERESTED_REASONS = (
-    "high_cost",
-    "distance_problem",
-    "not_required_anymore",
-    "other_facility",
+    "cost",
+    "distance",
     "done_elsewhere",
-    "admitted_elsewhere",
+    "doctor_preference",
+    "not_needed",
+    "recovered",
     "other",
 )
+_FALLBACK_REASON = "other"
+_MAX_DOCTOR_LENGTH = 120
 _REASON_OUTCOMES = frozenset({"declined", "done_elsewhere"})
 _BOOKING_OUTCOME = "scheduled_booking"
 _MAX_DAYS_AHEAD = COUNTRY_RULES["IN"].max_days_ahead
@@ -243,10 +246,27 @@ give null. Never invent a date, time or reason.
   follow_up_date: the day the patient agreed to be called back or to visit, without a fixed booking.
   appointment_date / appointment_time: only for scheduled_booking, the fixed \
 booked day and the 24h IST time if one was fixed.
-  not_interested_reason: only for declined or done_elsewhere, the patient's stated reason.
+  not_interested_reason: only for declined or done_elsewhere, the patient's stated \
+reason, as one of: cost, distance, done_elsewhere, doctor_preference, not_needed, \
+recovered, other.
 - do_not_call: true ONLY when the patient or respondent clearly asks not to be \
 called again or to stop the calls (e.g. "don't call me again", "phone mat karo"). \
 A busy, call-later or "not now" response is NOT a do-not-call request. Otherwise false.
+- callback_at: the date AND time (ISO 8601, IST, e.g. 2026-12-21T16:00:00+05:30) \
+the person asked to be called back; if only a day was given use 10:00 that day. \
+This is a call-back request, distinct from follow_up_date (a day to visit). \
+Resolve relative phrases against the CALL DATE (IST). Otherwise null.
+- preferred_appointment_at: date and time (ISO 8601, IST) the person asked to be \
+given an appointment when it was NOT fixed or booked; use 10:00 if only a day was \
+given. A fixed booking uses appointment_date / appointment_time instead. Otherwise null.
+- preferred_doctor: the doctor name the person asked for, as said. Otherwise null.
+- reschedule_requested: true ONLY when the person wants to move an EXISTING \
+appointment. reschedule_to: the date and time (ISO 8601, IST) they want it moved \
+to, null if not stated.
+- deceased_reported: true ONLY when a relative or respondent clearly says the \
+patient has passed away. Otherwise false.
+- estimate_amount: a number (rupees, digits only) ONLY if the person stated a \
+cost or estimate figure they were quoted or expect; never compute or guess. Otherwise null.
 
 OUTPUT LANGUAGE: Write summary, reason, requests and symptoms_reported in ENGLISH, whatever language the call was in. Translate what was said; do not transliterate or copy non-English text."""
 
@@ -442,6 +462,50 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                         "called again; false for busy / later / not now."
                     ),
                 },
+                "callback_at": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the person asked to be "
+                        "called back; null if none was asked."
+                    ),
+                },
+                "preferred_appointment_at": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the person asked for an "
+                        "appointment that was not fixed; null otherwise."
+                    ),
+                },
+                "preferred_doctor": {
+                    "type": ["string", "null"],
+                    "description": "Doctor name the person asked for, as said.",
+                },
+                "reschedule_requested": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if the person wants to move an existing appointment."
+                    ),
+                },
+                "reschedule_to": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the appointment should "
+                        "move to; null if not stated."
+                    ),
+                },
+                "deceased_reported": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if a relative clearly said the patient has "
+                        "passed away."
+                    ),
+                },
+                "estimate_amount": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "Cost or estimate figure the person stated; null if none."
+                    ),
+                },
             },
             "additionalProperties": False,
             "required": [
@@ -457,6 +521,13 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                 "appointment_time",
                 "not_interested_reason",
                 "do_not_call",
+                "callback_at",
+                "preferred_appointment_at",
+                "preferred_doctor",
+                "reschedule_requested",
+                "reschedule_to",
+                "deceased_reported",
+                "estimate_amount",
             ],
         },
     }
@@ -531,13 +602,14 @@ def _get_openai_client(api_key: str) -> Any:
 # ── Provider call helpers ─────────────────────────────────────────────────────
 
 
-def _call_date_ist(call: Call) -> date:
-    offset = timedelta(minutes=COUNTRY_RULES["IN"].utc_offset_minutes)
+def _call_datetime_ist(call: Call) -> datetime:
     # Anchor: last status update (about when the call ended), else row creation.
     created = call.updated_at or call.created_at or datetime.now(timezone.utc)
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    return (created + offset).date()
+    return to_ist(created)
+
+
+def _call_date_ist(call: Call) -> date:
+    return _call_datetime_ist(call).date()
 
 
 def _build_user_content(call: Call) -> str:
@@ -662,8 +734,46 @@ def _valid_reason(value: Any, field: str) -> str | None:
         return None
     if isinstance(value, str) and value in NOT_INTERESTED_REASONS:
         return value
-    _dropped(field, "not an allowed reason")
+    _dropped(field, "not an allowed reason, using fallback")
+    return _FALLBACK_REASON
+
+
+def _valid_datetime(value: Any, call_at: datetime, field: str) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _dropped(field, "not a string")
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        _dropped(field, "not an ISO date-time")
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=call_at.tzinfo)
+    if call_at <= parsed <= call_at + timedelta(days=_MAX_DAYS_AHEAD):
+        return to_ist(parsed)
+    _dropped(field, "outside the allowed date window")
     return None
+
+
+def _valid_doctor(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return name[:_MAX_DOCTOR_LENGTH] or None
+
+
+def _valid_amount(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _dropped("estimate_amount", "not a number")
+        return None
+    if not math.isfinite(value) or value <= 0:
+        _dropped("estimate_amount", "not a positive finite number")
+        return None
+    return float(value)
 
 
 def _extract_human_fields(
@@ -691,6 +801,36 @@ def _extract_human_fields(
             else None
         ),
         "do_not_call": result.get("do_not_call") is True,
+    }
+
+
+def _extract_loop_fields(
+    result: dict[str, Any], call_outcome: str, call_at: datetime
+) -> dict[str, Any]:
+    """Validated callback / preference / reschedule / deceased / estimate fields."""
+    reschedule = result.get("reschedule_requested") is True
+    return {
+        "callback_at": _valid_datetime(
+            result.get("callback_at"), call_at, "callback_at"
+        ),
+        "preferred_appointment_at": (
+            _valid_datetime(
+                result.get("preferred_appointment_at"),
+                call_at,
+                "preferred_appointment_at",
+            )
+            if call_outcome != _BOOKING_OUTCOME
+            else None
+        ),
+        "preferred_doctor": _valid_doctor(result.get("preferred_doctor")),
+        "reschedule_requested": reschedule,
+        "reschedule_to": (
+            _valid_datetime(result.get("reschedule_to"), call_at, "reschedule_to")
+            if reschedule
+            else None
+        ),
+        "deceased_reported": result.get("deceased_reported") is True,
+        "estimate_amount": _valid_amount(result.get("estimate_amount")),
     }
 
 
@@ -842,6 +982,10 @@ async def analyze_call(
         result, call_outcome, _call_date_ist(call)
     ).items():
         setattr(analysis, field, value)
+    for field, value in _extract_loop_fields(
+        result, call_outcome, _call_datetime_ist(call)
+    ).items():
+        setattr(analysis, field, value)
     analysis.model_used = model_tag
     analysis.analyzed_at = now
     analysis.raw_llm_response = result
@@ -898,6 +1042,13 @@ async def classify_by_status(
     analysis.appointment_time = None
     analysis.not_interested_reason = None
     analysis.do_not_call = False
+    analysis.callback_at = None
+    analysis.preferred_appointment_at = None
+    analysis.preferred_doctor = None
+    analysis.reschedule_requested = False
+    analysis.reschedule_to = None
+    analysis.deceased_reported = False
+    analysis.estimate_amount = None
     analysis.model_used = STATUS_CLASSIFIER_MODEL
     analysis.analyzed_at = now
     analysis.raw_llm_response = {"source": "status_classifier", "status": call.status}
