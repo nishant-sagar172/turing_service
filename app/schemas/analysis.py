@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from app.services.date_resolver import to_ist
 from app.services.dispositions import (
     resolve_legacy_disposition,
     resolve_legacy_outcome,
@@ -15,6 +16,10 @@ from app.services.dispositions import (
 
 if TYPE_CHECKING:
     from app.db.models import CallAnalysis
+
+
+def _ist_or_none(moment: datetime | None) -> datetime | None:
+    return to_ist(moment) if moment else None
 
 
 class CallAnalysisResult(BaseModel):
@@ -36,6 +41,13 @@ class CallAnalysisResult(BaseModel):
     appointment_time: str | None = None
     not_interested_reason: str | None = None
     do_not_call: bool | None = None
+    callback_at: datetime | None = None
+    preferred_appointment_at: datetime | None = None
+    preferred_doctor: str | None = None
+    reschedule_requested: bool | None = None
+    reschedule_to: datetime | None = None
+    deceased_reported: bool | None = None
+    estimate_amount: float | None = None
     model_used: str | None
     analyzed_at: datetime | None
 
@@ -65,6 +77,13 @@ class CallAnalysisResult(BaseModel):
             appointment_time=analysis.appointment_time,
             not_interested_reason=analysis.not_interested_reason,
             do_not_call=analysis.do_not_call,
+            callback_at=_ist_or_none(analysis.callback_at),
+            preferred_appointment_at=_ist_or_none(analysis.preferred_appointment_at),
+            preferred_doctor=analysis.preferred_doctor,
+            reschedule_requested=analysis.reschedule_requested,
+            reschedule_to=_ist_or_none(analysis.reschedule_to),
+            deceased_reported=analysis.deceased_reported,
+            estimate_amount=analysis.estimate_amount,
             model_used=analysis.model_used,
             analyzed_at=analysis.analyzed_at,
         )

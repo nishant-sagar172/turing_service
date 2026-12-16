@@ -15,17 +15,23 @@ import hashlib
 import hmac
 import json
 import logging
+from datetime import datetime
 from typing import Any
 
 import httpx
 
 from app.db.models import Batch, Call, CallAnalysis
+from app.services.date_resolver import to_ist
 from app.services.dispositions import (
     resolve_legacy_disposition,
     resolve_legacy_outcome,
 )
 
 logger = logging.getLogger("turing.notifier")
+
+
+def _ist_iso(moment: datetime | None) -> str | None:
+    return to_ist(moment).isoformat() if moment else None
 
 
 def build_outcome(
@@ -71,6 +77,13 @@ def build_outcome(
             "appointment_time": analysis.appointment_time,
             "not_interested_reason": analysis.not_interested_reason,
             "do_not_call": analysis.do_not_call,
+            "callback_at": _ist_iso(analysis.callback_at),
+            "preferred_appointment_at": _ist_iso(analysis.preferred_appointment_at),
+            "preferred_doctor": analysis.preferred_doctor,
+            "reschedule_requested": analysis.reschedule_requested,
+            "reschedule_to": _ist_iso(analysis.reschedule_to),
+            "deceased_reported": analysis.deceased_reported,
+            "estimate_amount": analysis.estimate_amount,
             "model_used": analysis.model_used,
             "analyzed_at": (
                 analysis.analyzed_at.isoformat() if analysis.analyzed_at else None
