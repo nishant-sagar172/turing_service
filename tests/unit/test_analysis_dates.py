@@ -132,8 +132,12 @@ def test_tool_schema_has_four_required_nullable_fields() -> None:
 
     for key in KEYS:
         assert key in schema["required"]
+    for key in KEYS[:3]:
         assert set(schema["properties"][key]["type"]) == {"string", "null"}
-    assert set(schema["properties"]["not_interested_reason"]["enum"]) == {
+    reason = schema["properties"]["not_interested_reason"]["anyOf"]
+    assert reason[1] == {"type": "null"}
+    assert reason[0]["type"] == "string"
+    assert set(reason[0]["enum"]) == {
         "high_cost",
         "distance_problem",
         "not_required_anymore",
@@ -141,7 +145,6 @@ def test_tool_schema_has_four_required_nullable_fields() -> None:
         "done_elsewhere",
         "admitted_elsewhere",
         "other",
-        None,
     }
 
 

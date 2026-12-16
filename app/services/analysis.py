@@ -12,6 +12,7 @@ constraints — the model cannot return values outside the allowed enum set.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import logging
 import re
@@ -239,7 +240,7 @@ fill ONLY when the patient agreed to a specific day, time or reason; otherwise n
   Resolve relative phrases ("Monday", "kal", "parso", "next Friday") against the \
 CALL DATE (IST) given in the input. Vague answers ("baad mein", "dekhte hain") \
 give null. Never invent a date, time or reason.
-  follow_up_date: the day the patient agreed to be called back or to visit.
+  follow_up_date: the day the patient agreed to be called back or to visit, without a fixed booking.
   appointment_date / appointment_time: only for scheduled_booking, the fixed \
 booked day and the 24h IST time if one was fixed.
   not_interested_reason: only for declined or done_elsewhere, the patient's stated reason.
@@ -425,8 +426,10 @@ def _build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                     ),
                 },
                 "not_interested_reason": {
-                    "type": ["string", "null"],
-                    "enum": [*NOT_INTERESTED_REASONS, None],
+                    "anyOf": [
+                        {"type": "string", "enum": [*NOT_INTERESTED_REASONS]},
+                        {"type": "null"},
+                    ],
                     "description": (
                         "Patient's reason; only when call_outcome is declined or "
                         "done_elsewhere, else null."
@@ -530,7 +533,8 @@ def _get_openai_client(api_key: str) -> Any:
 
 def _call_date_ist(call: Call) -> date:
     offset = timedelta(minutes=COUNTRY_RULES["IN"].utc_offset_minutes)
-    created = call.created_at or datetime.now(timezone.utc)
+    # Anchor: last status update (about when the call ended), else row creation.
+    created = call.updated_at or call.created_at or datetime.now(timezone.utc)
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     return (created + offset).date()
@@ -539,7 +543,7 @@ def _call_date_ist(call: Call) -> date:
 def _build_user_content(call: Call) -> str:
     call_date = _call_date_ist(call)
     parts = [
-        f"CALL DATE (IST): {call_date.isoformat()} ({call_date.strftime('%A')})",
+        f"CALL DATE (IST): {call_date.isoformat()} ({calendar.day_name[call_date.weekday()]})",
         f"TRANSCRIPT:\n{call.transcript}",
     ]
     if call.extracted_data:
@@ -622,26 +626,44 @@ async def _call_openai(
 # ── Date / reason validation ──────────────────────────────────────────────────
 
 
-def _valid_date(value: Any, call_date: date) -> date | None:
+def _dropped(field: str, why: str) -> None:
+    """Log only the field name and reason — never the value (may hold PHI)."""
+    logger.debug("Dropped LLM %s: %s", field, why)
+
+
+def _valid_date(value: Any, call_date: date, field: str) -> date | None:
+    if value is None:
+        return None
     if not isinstance(value, str):
+        _dropped(field, "not a string")
         return None
     try:
         parsed = date.fromisoformat(value)
     except ValueError:
+        _dropped(field, "not an ISO date")
         return None
     if call_date <= parsed <= call_date + timedelta(days=_MAX_DAYS_AHEAD):
         return parsed
+    _dropped(field, "outside the allowed date window")
     return None
 
 
-def _valid_time(value: Any) -> str | None:
+def _valid_time(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
     if isinstance(value, str) and _TIME_RE.match(value):
         return value
+    _dropped(field, "not HH:MM")
     return None
 
 
-def _valid_reason(value: Any) -> str | None:
-    return value if value in NOT_INTERESTED_REASONS else None
+def _valid_reason(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and value in NOT_INTERESTED_REASONS:
+        return value
+    _dropped(field, "not an allowed reason")
+    return None
 
 
 def _extract_human_fields(
@@ -650,15 +672,21 @@ def _extract_human_fields(
     """Validated follow-up / appointment / reason fields; invalid values become None."""
     booked = call_outcome == _BOOKING_OUTCOME
     return {
-        "follow_up_date": _valid_date(result.get("follow_up_date"), call_date),
+        "follow_up_date": _valid_date(
+            result.get("follow_up_date"), call_date, "follow_up_date"
+        ),
         "appointment_date": (
-            _valid_date(result.get("appointment_date"), call_date) if booked else None
+            _valid_date(result.get("appointment_date"), call_date, "appointment_date")
+            if booked
+            else None
         ),
         "appointment_time": (
-            _valid_time(result.get("appointment_time")) if booked else None
+            _valid_time(result.get("appointment_time"), "appointment_time")
+            if booked
+            else None
         ),
         "not_interested_reason": (
-            _valid_reason(result.get("not_interested_reason"))
+            _valid_reason(result.get("not_interested_reason"), "not_interested_reason")
             if call_outcome in _REASON_OUTCOMES
             else None
         ),
