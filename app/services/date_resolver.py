@@ -10,7 +10,7 @@ from __future__ import annotations
 import calendar
 from dataclasses import dataclass
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from app.schemas.dates import (
     DateInfo,
@@ -38,6 +38,15 @@ COUNTRY_RULES: dict[str, CountryRule] = {
         max_days_ahead=366,
     ),
 }
+
+
+def to_ist(moment: datetime) -> datetime:
+    """The same instant as an IST-aware datetime; naive input is taken as UTC."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    ist = timezone(timedelta(minutes=COUNTRY_RULES["IN"].utc_offset_minutes))
+    return moment.astimezone(ist)
+
 
 _MONTH_NAMES = (
     "January",
