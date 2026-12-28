@@ -6,28 +6,17 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.call_status import normalize_batch_status
+from app.core.call_status import BATCH_TERMINAL_STATUSES, normalize_batch_status
 from app.config import Settings, get_settings
 from app.db.session import get_session
 from app.dependencies import get_voice_engine
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import complete_call, notify_batch_status, sync_execution
-from app.services.outcome_notifier import build_batch_event
 from app.services.store import get_batch_by_voice_id_global
 
 logger = logging.getLogger("turing.webhooks")
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
-
-# Bolna sends this exact shape for BATCH campaigns — a batch-lifecycle summary
-# (batch_id, status, valid_contacts, total_contacts, file_name, ...) with no
-# execution id — instead of a per-call payload. Only single ad-hoc calls
-# (POST /v1/calls) get a per-call execution webhook. Reaching one of these
-# terminal statuses is our only signal that the batch's calls are ready to
-# pull, so we react to it here rather than requiring a manual reconcile.
-BATCH_TERMINAL_STATUSES = frozenset(
-    {"completed", "stopped", "failed", "cancelled", "canceled"}
-)
 
 
 def _check_source_ip(request: Request, settings: Settings) -> None:
@@ -74,9 +63,7 @@ async def _handle_batch_webhook(
     if status and status != batch.status:
         batch.status = status
         batch.notified_at = None
-        background_tasks.add_task(
-            notify_batch_status, batch.id, batch.client_id, build_batch_event(batch)
-        )
+        background_tasks.add_task(notify_batch_status, batch.id)
 
     synced = 0
     if status in BATCH_TERMINAL_STATUSES:

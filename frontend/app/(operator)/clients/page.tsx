@@ -22,6 +22,7 @@ export default function ClientsPage() {
 
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
+  const [newSlug, setNewSlug] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newStatus, setNewStatus] = useState<"pending" | "active">("pending");
   const [creating, setCreating] = useState(false);
@@ -29,6 +30,7 @@ export default function ClientsPage() {
 
   const [editTarget, setEditTarget] = useState<ClientSummary | null>(null);
   const [editName, setEditName] = useState("");
+  const [editSlug, setEditSlug] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -48,9 +50,10 @@ export default function ClientsPage() {
     setCreating(true);
     setCreateError(null);
     try {
-      await adminApi.createClient(newName.trim(), newEmail.trim() || undefined, newStatus);
+      await adminApi.createClient(newName.trim(), newSlug.trim(), newEmail.trim() || undefined, newStatus);
       setShowCreate(false);
       setNewName("");
+      setNewSlug("");
       setNewEmail("");
       setNewStatus("pending");
       reload();
@@ -64,6 +67,7 @@ export default function ClientsPage() {
   function openEdit(c: ClientSummary) {
     setEditTarget(c);
     setEditName(c.name);
+    setEditSlug(c.slug);
     setEditEmail(c.contact_email ?? "");
     setEditError(null);
   }
@@ -76,6 +80,7 @@ export default function ClientsPage() {
       const trimmedEmail = editEmail.trim();
       await adminApi.updateClient(editTarget.id, {
         name: editName.trim(),
+        slug: editSlug.trim(),
         contact_email: trimmedEmail === "" ? null : trimmedEmail,
       });
       setEditTarget(null);
@@ -112,7 +117,7 @@ export default function ClientsPage() {
           <thead>
             <tr>
               <th>Name</th>
-              <th>Slug</th>
+              <th>Customer ID</th>
               <th>Email</th>
               <th>Status</th>
               <th>Registered</th>
@@ -207,6 +212,16 @@ export default function ClientsPage() {
           />
         </div>
         <div>
+          <label>Customer ID *</label>
+          <input
+            type="text"
+            value={newSlug}
+            onChange={(e) => setNewSlug(e.target.value)}
+            placeholder="Same as CLIENT_NAME in its Kalaam"
+            disabled={creating}
+          />
+        </div>
+        <div>
           <label>Contact email</label>
           <input
             type="email"
@@ -241,6 +256,16 @@ export default function ClientsPage() {
             type="text"
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
+            disabled={editing}
+          />
+        </div>
+        <div>
+          <label>Customer ID *</label>
+          <input
+            type="text"
+            value={editSlug}
+            onChange={(e) => setEditSlug(e.target.value)}
+            placeholder="Same as CLIENT_NAME in its Kalaam"
             disabled={editing}
           />
         </div>

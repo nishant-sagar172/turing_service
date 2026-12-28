@@ -5,8 +5,7 @@ adds no auth dependency of its own; the middleware denies before the handler
 runs).
 
 Key design choices:
-- approve uses an explicit commit before minting the claim link so a Redis
-  failure never rolls back a successful activation.
+- approve commits before it answers, so a key is never shown unless it was saved.
 - Double-approve is rejected with 409 to prevent duplicate key issuance.
 - update_config uses exclude_unset so an omitted field is unchanged; an
   explicit null clears the column.
@@ -17,19 +16,16 @@ from __future__ import annotations
 import logging
 import math
 import uuid
-from typing import Any
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.config import Settings, get_settings
 from app.core.encryption import EncryptionError, encrypt
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.db.models import (
-    AgentDriftEvent,
     Batch,
     Call,
     CallAnalysis,
@@ -38,7 +34,7 @@ from app.db.models import (
     ClientConfig,
 )
 from app.db.session import get_session
-from app.dependencies import get_redis, get_voice_engine
+from app.dependencies import get_voice_engine
 from app.schemas.admin import (
     AgentConfigUpdate,
     ApproveResponse,
@@ -60,7 +56,7 @@ from app.schemas.admin import (
     SyncResponse,
     UpdateClientRequest,
 )
-from app.schemas.agents import AgentVariables, DriftEventResponse
+from app.schemas.agents import AgentVariables
 from app.schemas.analysis import (
     CallAnalysisResult,
     CallDetail,
@@ -81,10 +77,9 @@ from app.services import (
     phone_number_sync,
     tenants,
 )
-from app.services import claim_links as cl
 from app.services.analysis import analyze_call as _analyze_call
 from app.services.call_placement import place_call
-from app.services.store import get_call_by_voice_id
+from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
 from app.services.variables import resolve_variables
 
 log = logging.getLogger("turing.admin")
@@ -117,6 +112,7 @@ async def create_client(
         client = await tenants.admin_create_client(
             session,
             name=body.name,
+            slug=body.slug,
             contact_email=body.contact_email,
             status=body.status,
         )
@@ -158,6 +154,7 @@ async def update_client(
             session,
             client,
             name=fields.get("name"),
+            slug=fields.get("slug"),
             contact_email=fields.get("contact_email"),
             clear_email="contact_email" in fields and fields["contact_email"] is None,
         )
@@ -181,8 +178,6 @@ async def delete_client(
 async def approve_client(
     client_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    redis: Any = Depends(get_redis),
-    settings: Settings = Depends(get_settings),
 ) -> ApproveResponse:
     client = await _get_client_or_404(session, client_id)
     if client.status not in {"pending", "rejected"}:
@@ -193,30 +188,13 @@ async def approve_client(
                 "message": f"Client is already '{client.status}'. Only pending or rejected clients can be approved.",
             },
         )
-    client, raw_key = await tenants.approve_client(session, client, approved_by="admin")
-    # Commit before touching Redis so a Redis failure cannot roll back the activation.
+    client, raw_key = await tenants.approve_client(session, client)
     await session.commit()
-
-    claim_url: str | None = None
-    if settings.claim_links_enabled:
-        try:
-            token = await cl.create(
-                redis,
-                client_id=client.id,
-                client_name=client.name,
-                raw_key=raw_key,
-                ttl_hours=settings.claim_link_ttl_hours,
-            )
-            if token and settings.console_public_url:
-                claim_url = cl.build_claim_url(settings.console_public_url, token)
-        except Exception as exc:
-            log.warning("claim link creation failed for client %s: %s", client_id, exc)
 
     return ApproveResponse(
         client_id=client.id,
         status=client.status,
         api_key=raw_key,
-        claim_url=claim_url,
     )
 
 
@@ -295,31 +273,15 @@ async def revoke_key(
 # ── Config ────────────────────────────────────────────────────────────────────
 
 
-def _config_response(config: ClientConfig | None) -> ClientConfigResponse:
-    if config is None:
-        return ClientConfigResponse(
-            default_from_number=None,
-            webhook_url=None,
-            webhook_secret_set=False,
-            visible_fields=None,
-            settings=None,
-            analysis_llm_provider=None,
-            analysis_llm_model=None,
-            analysis_prompt_hint=None,
-            analysis_llm_api_key_set=False,
-            default_workflow_code=None,
-        )
+def _config_response(config: ClientConfig) -> ClientConfigResponse:
     return ClientConfigResponse(
-        default_from_number=config.default_from_number,
-        webhook_url=config.webhook_url,
+        **{
+            name: getattr(config, name)
+            for name in ClientConfigResponse.model_fields
+            if not name.endswith("_set")
+        },
         webhook_secret_set=bool(config.webhook_secret),
-        visible_fields=config.visible_fields,
-        settings=config.settings,
-        analysis_llm_provider=config.analysis_llm_provider,
-        analysis_llm_model=config.analysis_llm_model,
-        analysis_prompt_hint=config.analysis_prompt_hint,
         analysis_llm_api_key_set=bool(config.analysis_llm_api_key_enc),
-        default_workflow_code=config.default_workflow_code,
     )
 
 
@@ -329,7 +291,7 @@ async def get_config(
     session: AsyncSession = Depends(get_session),
 ) -> ClientConfigResponse:
     await _get_client_or_404(session, client_id)
-    config = await tenants.get_config(session, client_id)
+    config = await tenants.get_or_create_config(session, client_id)
     return _config_response(config)
 
 
@@ -521,13 +483,10 @@ async def list_catalog_agents(
 async def get_agent_variables_admin(
     agent_id: str,
     voice_engine: VoiceEngineClient = Depends(get_voice_engine),
-    settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_session),
 ) -> AgentVariables:
     """Admin-scoped variables endpoint — uses X-Admin-Key, not X-API-Key."""
-    contract = await resolve_variables(
-        voice_engine, agent_id, settings, session=session
-    )
+    contract = await resolve_variables(voice_engine, agent_id, session=session)
     return AgentVariables(agent_id=agent_id, **contract)
 
 
@@ -585,52 +544,6 @@ async def patch_client_agent(
     await agent_sync.update_client_agent_config(
         session, client_id, voice_agent_id, **fields
     )
-
-
-# ── Drift events ──────────────────────────────────────────────────────────────
-
-
-@router.get("/clients/{client_id}/drift", response_model=list[DriftEventResponse])
-async def get_drift(
-    client_id: uuid.UUID,
-    session: AsyncSession = Depends(get_session),
-) -> list[DriftEventResponse]:
-    await _get_client_or_404(session, client_id)
-    events = await agent_sync.list_drift_events(session, client_id)
-    return [
-        DriftEventResponse(
-            id=e.id,
-            voice_agent_id=e.voice_agent_id,
-            event_type=e.event_type,
-            detail=e.detail,
-            acknowledged=e.acknowledged,
-            created_at=e.created_at,
-        )
-        for e in events
-    ]
-
-
-@router.post(
-    "/clients/{client_id}/drift/{event_id}/acknowledge",
-    status_code=204,
-    response_model=None,
-)
-async def acknowledge_drift(
-    client_id: uuid.UUID,
-    event_id: uuid.UUID,
-    session: AsyncSession = Depends(get_session),
-) -> None:
-    await _get_client_or_404(session, client_id)
-    event = await session.get(AgentDriftEvent, event_id)
-    if event is None or event.client_id != client_id:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "error": "not_found",
-                "message": f"No drift event with id '{event_id}'.",
-            },
-        )
-    event.acknowledged = True
 
 
 # ── Agent catalog sync ────────────────────────────────────────────────────────
@@ -758,8 +671,8 @@ async def admin_make_call(
 ) -> MakeCallResponse:
     """Place a call on a client's behalf from the operator console.
 
-    Mirrors ``POST /v1/calls`` — the operator session carries no tenant API key,
-    so the client is named in the path instead of resolved from one.
+    The operator session carries no tenant API key, so the client is named in
+    the path.
     """
     client = await _get_client_or_404(session, client_id)
     # The tenant path rejects non-active clients during key auth (app/auth.py);
@@ -847,11 +760,7 @@ async def admin_list_client_calls(
     needs_analysis_join = bool(call_outcome or disposition_status or urgency)
 
     count_query = select(func.count()).select_from(Call)
-    # Eager-load `batch` alongside `analysis`: this listing pages up to 200 rows
-    # and previously resolved from_number with one extra query per row (N+1).
-    page_query = select(Call).options(
-        selectinload(Call.analysis), selectinload(Call.batch)
-    )
+    page_query = select(Call).options(*CALL_LIST_OPTIONS)
     if needs_analysis_join:
         count_query = count_query.join(CallAnalysis, CallAnalysis.call_id == Call.id)
         page_query = page_query.join(CallAnalysis, CallAnalysis.call_id == Call.id)
@@ -958,7 +867,7 @@ async def admin_analyze_call(
                 "message": "Call has no transcript — analysis is not possible.",
             },
         )
-    client_config = await tenants.get_config(session, client_id)
+    client_config = await tenants.get_or_create_config(session, client_id)
     analysis = await _analyze_call(session, call, settings, client_config)
     if analysis is None:
         raise HTTPException(

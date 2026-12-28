@@ -8,7 +8,7 @@
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm migrate
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 #
-# All four services (postgres, redis, backend, frontend) run on an isolated
+# All three services (postgres, backend, frontend) run on an isolated
 # internal network. Only backend and frontend expose host ports.
 
 services:
@@ -34,26 +34,6 @@ services:
       timeout: 5s
       retries: 12
 
-  redis:
-    image: redis:7-alpine
-    container_name: turing-prod-redis
-    restart: unless-stopped
-    command:
-      - redis-server
-      - "--save"
-      - ""
-      - "--appendonly"
-      - "no"
-      - "--requirepass"
-      - "${TURING_REDIS_PASSWORD:?Set TURING_REDIS_PASSWORD in .env.prod}"
-    networks:
-      - turing-prod
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${TURING_REDIS_PASSWORD}", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   # ── One-off migration runner ──────────────────────────────────────────
   #   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm migrate
   migrate:
@@ -66,7 +46,6 @@ services:
       postgres: { condition: service_healthy }
     environment:
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD}@postgres:5432/${TURING_PG_DB:-turing_db}"
-      REDIS_URL: "redis://:${TURING_REDIS_PASSWORD}@redis:6379/0"
       VOICE_ENGINE_API_KEY: ${VOICE_ENGINE_API_KEY:-placeholder}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-placeholder}
     networks:
@@ -82,11 +61,9 @@ services:
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
     environment:
       # Datastore
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD}@postgres:5432/${TURING_PG_DB:-turing_db}"
-      REDIS_URL: "redis://:${TURING_REDIS_PASSWORD}@redis:6379/0"
       # Auth
       ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env.prod}
       # Voice engine
@@ -97,8 +74,6 @@ services:
       # Webhooks
       TURING_PUBLIC_URL: ${TURING_PUBLIC_URL:-}
       VOICE_WEBHOOK_ALLOWED_IPS: ${VOICE_WEBHOOK_ALLOWED_IPS:-}
-      # Frontend / Console
-      CONSOLE_PUBLIC_URL: ${CONSOLE_PUBLIC_URL:-}
       # LLM (call analysis)
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       LLM_MODEL: ${LLM_MODEL:-}
@@ -125,7 +100,6 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_CONSOLE_URL: ${CONSOLE_PUBLIC_URL:-}
         TURING_API_URL: http://backend:8005
     container_name: turing-prod-frontend
     restart: unless-stopped

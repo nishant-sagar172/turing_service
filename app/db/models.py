@@ -1,8 +1,7 @@
-"""turing's own persistence: clients (tenants), agent catalog, batches, calls,
-request logs.
+"""turing's own persistence: clients (tenants), agent catalog, batches, calls.
 
-turing is the source of truth for full call records (transcripts, raw payloads,
-cost). Every domain row is scoped to a ``client_id`` (tenant); the voice engine
+turing is the source of truth for full call records (transcripts, cost).
+Every domain row is scoped to a ``client_id`` (tenant); the voice engine
 (currently Bolna) is referenced by its own ids, stored as ``voice_*`` columns.
 """
 
@@ -57,7 +56,6 @@ class Client(TimestampMixin, Base):
     contact_email: Mapped[str | None] = mapped_column(String(256))
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    approved_by: Mapped[str | None] = mapped_column(String(128))
 
     api_keys: Mapped[list[ClientApiKey]] = relationship(
         back_populates="client", cascade="all, delete-orphan"
@@ -92,14 +90,13 @@ class ClientApiKey(TimestampMixin, Base):
     label: Mapped[str | None] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     client: Mapped[Client] = relationship(back_populates="api_keys")
 
 
 class ClientConfig(TimestampMixin, Base):
-    """Per-client configuration: visibility, default caller ID, outcome webhook,
-    and optional per-client LLM analysis overrides."""
+    """One client's settings. Every client has a row; the values it starts with are
+    the column defaults. What concerns the whole server is in app/config.py."""
 
     __tablename__ = "client_config"
 
@@ -112,20 +109,65 @@ class ClientConfig(TimestampMixin, Base):
         unique=True,
         nullable=False,
     )
-    visible_fields: Mapped[dict | None] = mapped_column(JSONB)
     default_from_number: Mapped[str | None] = mapped_column(String(32))
     webhook_url: Mapped[str | None] = mapped_column(Text)
     webhook_secret: Mapped[str | None] = mapped_column(String(128))
-    settings: Mapped[dict | None] = mapped_column(JSONB)
 
-    # LLM analysis overrides — null means fall back to system env vars
-    analysis_llm_provider: Mapped[str | None] = mapped_column(String(32))
-    analysis_llm_model: Mapped[str | None] = mapped_column(String(128))
-    analysis_prompt_hint: Mapped[str | None] = mapped_column(Text)
+    # The AI that reads finished calls; without a key of its own, the server's is used.
+    analysis_llm_provider: Mapped[str] = mapped_column(
+        String(32), server_default="openai", nullable=False
+    )
+    analysis_llm_model: Mapped[str] = mapped_column(
+        String(128), server_default="gpt-5.6-luna", nullable=False
+    )
     analysis_llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
-    default_workflow_code: Mapped[str | None] = mapped_column(String(32))
+    default_workflow_code: Mapped[str] = mapped_column(
+        String(32), server_default="opd", nullable=False
+    )
+    analysis_max_attempts: Mapped[int] = mapped_column(
+        Integer, server_default="3", nullable=False
+    )
+    # Doubles after each attempt.
+    analysis_retry_delay_seconds: Mapped[float] = mapped_column(
+        Float, server_default="1", nullable=False
+    )
+    # While the AI is down a result is held this long, then goes without an analysis.
+    analysis_hold_hours: Mapped[int] = mapped_column(
+        Integer, server_default="24", nullable=False
+    )
+    webhook_timeout_seconds: Mapped[float] = mapped_column(
+        Float, server_default="10", nullable=False
+    )
+    # Failures in a row after which the client is left until the next pass.
+    webhook_max_failures: Mapped[int] = mapped_column(
+        Integer, server_default="3", nullable=False
+    )
+    # Unsent results retried in one pass, and how old a call may be to be retried.
+    results_per_pass: Mapped[int] = mapped_column(
+        Integer, server_default="200", nullable=False
+    )
+    results_lookback_days: Mapped[int] = mapped_column(
+        Integer, server_default="7", nullable=False
+    )
 
     client: Mapped[Client] = relationship(back_populates="config")
+
+
+class ClientSetupLists(Base):
+    """One centre's task types and outcomes in use, as its Kalaam last sent them."""
+
+    __tablename__ = "client_setup_lists"
+
+    client_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    center_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    task_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    outcome_groups: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    # When Kalaam read them; an older reading never replaces a newer one.
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class AgentCatalog(TimestampMixin, Base):
@@ -139,11 +181,7 @@ class AgentCatalog(TimestampMixin, Base):
     voice_agent_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     agent_name: Mapped[str | None] = mapped_column(String(256))
     agent_status: Mapped[str | None] = mapped_column(String(32))
-    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     is_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    first_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -185,7 +223,6 @@ class PhoneNumberCatalog(TimestampMixin, Base):
     rented: Mapped[bool | None] = mapped_column(Boolean)
     renewal_at: Mapped[str | None] = mapped_column(String(64))
     is_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     client_assignments: Mapped[list[ClientPhoneNumber]] = relationship(
@@ -223,25 +260,6 @@ class ClientPhoneNumber(TimestampMixin, Base):
     )
 
 
-class AgentDriftEvent(TimestampMixin, Base):
-    """A durable record of a configured agent becoming unavailable upstream."""
-
-    __tablename__ = "agent_drift_events"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    client_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        index=True,
-    )
-    voice_agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    detail: Mapped[dict | None] = mapped_column(JSONB)
-    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-
-
 class Batch(TimestampMixin, Base):
     """A campaign submitted by a client (maps 1:1 to a voice-engine batch)."""
 
@@ -256,16 +274,15 @@ class Batch(TimestampMixin, Base):
         nullable=False,
         index=True,
     )
+    # Kalaam's centre the campaign was started in.
+    center_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
     from_number: Mapped[str | None] = mapped_column(String(32))
-    mode: Mapped[str] = mapped_column(String(16), default="batch", nullable=False)
-    retry_config: Mapped[dict | None] = mapped_column(JSONB)
     voice_batch_id: Mapped[str | None] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(128), default="created", nullable=False)
     total_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     valid_count: Mapped[int | None] = mapped_column(Integer)
     scheduled_at: Mapped[str | None] = mapped_column(String(64))
-    recipients_snapshot: Mapped[list[Any] | None] = mapped_column(JSONB)
     workflow_code: Mapped[str | None] = mapped_column(String(32))
     # NULL means the client hasn't been notified of the current status yet.
     notified_at: Mapped[datetime | None] = mapped_column(
@@ -299,28 +316,27 @@ class Call(TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("batches.id"), index=True
     )
     agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    contact_number: Mapped[str | None] = mapped_column(String(32), index=True)
+    contact_number: Mapped[str | None] = mapped_column(String(32))
     # Single calls only; batch calls read these from their batch.
     from_number: Mapped[str | None] = mapped_column(String(32))
     workflow_code: Mapped[str | None] = mapped_column(String(32))
-    patient_ref: Mapped[str | None] = mapped_column(String(128), index=True)
+    # Kalaam's patient; NULL when the number called is linked to nobody there.
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    patient_ref: Mapped[str | None] = mapped_column(String(128))
     # The client's own row id, echoed back so they can match an outcome to
     # the record they sent without relying on phone or patient_ref.
-    client_ref: Mapped[str | None] = mapped_column(String(128), index=True)
+    client_ref: Mapped[str | None] = mapped_column(String(128))
     voice_call_id: Mapped[str | None] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     transcript: Mapped[str | None] = mapped_column(Text)
     recording_url: Mapped[str | None] = mapped_column(Text)
     extracted_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     cost: Mapped[float | None] = mapped_column(Float)
-    # Integer minor units, written alongside `cost` so aggregates can migrate off
-    # binary-float money (which accumulates rounding error across large sums on
-    # billing-adjacent figures). `cost` stays authoritative until readers move.
-    cost_cents: Mapped[int | None] = mapped_column(Integer)
     duration: Mapped[float | None] = mapped_column(Float)
     hangup_reason: Mapped[str | None] = mapped_column(String(128))
     retry_count: Mapped[int | None] = mapped_column(Integer)
-    raw_payload: Mapped[dict | None] = mapped_column(JSONB)
+    # The voice engine's own execution time; created_at is when turing saved the row.
+    voice_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set once the terminal outcome has been delivered to the client (or there
     # was nothing to deliver). NULL means "still owes a client notification":
     # completion claims the row with a conditional UPDATE so the outcome is
@@ -356,7 +372,6 @@ class CallAnalysis(TimestampMixin, Base):
         ForeignKey("calls.id", ondelete="CASCADE"),
         unique=True,
         nullable=False,
-        index=True,
     )
     client_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -364,7 +379,7 @@ class CallAnalysis(TimestampMixin, Base):
         nullable=False,
         index=True,
     )
-    agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
     batch_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("batches.id", ondelete="SET NULL"), index=True
     )
@@ -372,7 +387,7 @@ class CallAnalysis(TimestampMixin, Base):
     disposition_status: Mapped[str | None] = mapped_column(String(64), index=True)
     sub_status: Mapped[str | None] = mapped_column(String(64))
     # Mirrors Kalaam's workflows.workflow_code — not a Kalaam "task type".
-    workflow_code: Mapped[str | None] = mapped_column(String(32), index=True)
+    workflow_code: Mapped[str | None] = mapped_column(String(32))
     summary: Mapped[str | None] = mapped_column(Text)
     reason: Mapped[str | None] = mapped_column(Text)
     requests: Mapped[list[str] | None] = mapped_column(JSONB)
@@ -381,26 +396,5 @@ class CallAnalysis(TimestampMixin, Base):
     symptoms_reported: Mapped[list[str] | None] = mapped_column(JSONB)
     model_used: Mapped[str | None] = mapped_column(String(128))
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    raw_llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     call: Mapped[Call] = relationship(back_populates="analysis")
-
-
-class RequestLog(TimestampMixin, Base):
-    """Audit log of every business API request handled by turing."""
-
-    __tablename__ = "request_logs"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    request_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
-    client_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id"),
-        index=True,
-    )
-    method: Mapped[str] = mapped_column(String(8), nullable=False)
-    endpoint: Mapped[str] = mapped_column(String(256), nullable=False)
-    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
-    latency_ms: Mapped[float] = mapped_column(Float, nullable=False)

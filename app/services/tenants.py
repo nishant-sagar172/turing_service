@@ -1,4 +1,4 @@
-"""Lifecycle + persistence for clients (tenants): registration, admin
+"""Lifecycle + persistence for clients (tenants): creation,
 approval/rejection/suspension, API key issuance/rotation/revocation, and
 per-client config.
 """
@@ -10,11 +10,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import generate_api_key, invalidate_cache
-from app.db.models import Batch, Call, Client, ClientApiKey, ClientConfig, RequestLog
+from app.db.models import Batch, Call, Client, ClientApiKey, ClientConfig
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -27,6 +27,11 @@ def _slugify(name: str) -> str:
 async def get_client_by_name(session: AsyncSession, name: str) -> Client | None:
     result = await session.execute(select(Client).where(Client.name == name))
     return result.scalar_one_or_none()
+
+
+async def _refuse_taken_customer_id(session: AsyncSession, slug: str) -> None:
+    if await session.scalar(select(Client.id).where(Client.slug == slug)) is not None:
+        raise ValueError(f"Customer ID '{slug}' already exists.")
 
 
 async def get_client(session: AsyncSession, client_id: uuid.UUID) -> Client | None:
@@ -43,39 +48,25 @@ async def list_clients(
     return list(result.scalars().all())
 
 
-async def register_client(
-    session: AsyncSession, *, name: str, contact_email: str | None
-) -> Client:
-    """Self-serve registration. A duplicate name returns the existing pending row."""
-    existing = await get_client_by_name(session, name)
-    if existing is not None:
-        return existing
-    client = Client(
-        name=name,
-        slug=_slugify(name),
-        contact_email=contact_email,
-        status="pending",
-    )
-    session.add(client)
-    await session.flush()
-    return client
-
-
 async def admin_create_client(
     session: AsyncSession,
     *,
     name: str,
+    slug: str | None = None,
     contact_email: str | None,
     status: str = "pending",
 ) -> Client:
-    """Admin-side create — raises ValueError if name already exists."""
+    """Admin-side create — raises ValueError if the name or customer ID already exists."""
     if await get_client_by_name(session, name) is not None:
         raise ValueError(f"Client '{name}' already exists.")
+    slug = slug or _slugify(name)
+    await _refuse_taken_customer_id(session, slug)
     client = Client(
         name=name,
-        slug=_slugify(name),
+        slug=slug,
         contact_email=contact_email,
         status=status,
+        config=ClientConfig(),
     )
     session.add(client)
     await session.flush()
@@ -87,6 +78,7 @@ async def update_client(
     client: Client,
     *,
     name: str | None = None,
+    slug: str | None = None,
     contact_email: str | None = None,
     clear_email: bool = False,
 ) -> Client:
@@ -94,7 +86,10 @@ async def update_client(
         if await get_client_by_name(session, name) is not None:
             raise ValueError(f"Client '{name}' already exists.")
         client.name = name
-        client.slug = _slugify(name)
+    if slug is not None and slug != client.slug:
+        await _refuse_taken_customer_id(session, slug)
+        client.slug = slug
+        invalidate_cache()
     if clear_email:
         client.contact_email = None
     elif contact_email is not None:
@@ -107,12 +102,6 @@ async def delete_client(session: AsyncSession, client: Client) -> None:
     # Batch and Call FKs have no DB-level cascade — delete them first.
     await session.execute(delete(Call).where(Call.client_id == client.id))
     await session.execute(delete(Batch).where(Batch.client_id == client.id))
-    # request_logs.client_id has no ON DELETE cascade — null it out to preserve audit history.
-    await session.execute(
-        update(RequestLog)
-        .where(RequestLog.client_id == client.id)
-        .values(client_id=None)
-    )
     await session.delete(client)
     invalidate_cache()
 
@@ -133,16 +122,13 @@ async def _issue_key(
     return raw, key_row
 
 
-async def approve_client(
-    session: AsyncSession, client: Client, *, approved_by: str
-) -> tuple[Client, str]:
+async def approve_client(session: AsyncSession, client: Client) -> tuple[Client, str]:
     """Activate a pending client and mint its first key.
 
     Returns ``(client, raw_key)`` — the raw key is shown to the caller once.
     """
     client.status = "active"
     client.approved_at = datetime.now(timezone.utc)
-    client.approved_by = approved_by
     raw_key, _ = await _issue_key(session, client, label="initial")
     return client, raw_key
 

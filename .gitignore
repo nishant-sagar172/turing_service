@@ -30,3 +30,7 @@ htmlcov/
 .vscode/
 .DS_Store
 commands.txt
+
+# Rollout logs and backups (patient data)
+db_rollout/logs/
+db_rollout/backups/

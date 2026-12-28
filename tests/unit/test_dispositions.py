@@ -14,7 +14,6 @@ import pytest
 
 from app.services.dispositions import (
     DISPOSITION_MAP,
-    is_mapped_outcome,
     resolve_disposition,
     resolve_legacy_disposition,
     legacy_outcome_filter_values,
@@ -111,10 +110,8 @@ def test_outcomes_beyond_the_guide_are_the_documented_extras() -> None:
     assert resolve_disposition("ipd", "no_output") == ("Follow Up", None)
 
 
-def test_an_unknown_outcome_falls_back_to_follow_up_and_is_reported_unmapped() -> None:
+def test_an_unknown_outcome_falls_back_to_follow_up() -> None:
     assert resolve_disposition("ipd", "brand_new_outcome") == ("Follow Up", None)
-    assert not is_mapped_outcome("brand_new_outcome")
-    assert is_mapped_outcome("declined")
 
 
 @pytest.mark.parametrize(
@@ -183,9 +180,9 @@ def test_legacy_outcome_filter_values() -> None:
 
 @pytest.mark.parametrize("workflow_code", ["ipd", *OTHER_WORKFLOWS])
 def test_prompt_reference_matches_the_live_mapping(workflow_code: str) -> None:
-    from app.services.analysis import _build_system_prompt
+    from app.services.analysis_prompt import build_system_prompt
 
-    prompt = _build_system_prompt(workflow_code)
+    prompt = build_system_prompt(workflow_code)
     for outcome in outcomes_for_workflow(workflow_code):
         disposition = resolve_disposition(workflow_code, outcome)
         label = f'status "{disposition.status}"'

@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-import uuid
-from datetime import datetime
-from typing import Any
-
 from pydantic import BaseModel
 
 
@@ -20,12 +16,3 @@ class AgentVariables(BaseModel):
     optional: list[str] = []
     system_injected: list[str] = []
     all_prompt_variables: list[str] = []
-
-
-class DriftEventResponse(BaseModel):
-    id: uuid.UUID
-    voice_agent_id: str
-    event_type: str
-    detail: dict[str, Any] | None
-    acknowledged: bool
-    created_at: datetime

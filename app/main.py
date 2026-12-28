@@ -2,10 +2,8 @@
 
 API layout:
 - ``/health``, ``/health/ready``  — open (liveness/readiness)
-- ``/v1/register``                — open (self-serve client registration)
-- ``/v1/claim/*``                 — open (one-time API-key claim links)
 - ``/v1/admin/*``                 — X-Admin-Key (operator surface)
-- ``/v1/me/*``                    — X-API-Key (client self-serve portal)
+- ``/v1/me``                      — X-API-Key (the client's own record)
 - ``/v1/*``                       — business surface, X-API-Key (tenant-scoped)
 - ``/webhooks/voice``             — voice-engine callbacks, IP-allowlist auth
 
@@ -23,6 +21,7 @@ from fastapi import FastAPI
 from app import __version__
 from app.config import get_settings
 from app.core.voice_engine import VoiceEngineClient
+from app.db.locks import is_leader
 from app.db.session import dispose_engine, get_session_factory
 from app.errors import register_error_handlers
 from app.middleware import AuthMiddleware, RequestContextMiddleware
@@ -32,13 +31,11 @@ from app.routers import (
     analytics,
     batches,
     calls,
-    claim,
     dates,
     health,
     me,
     phone_numbers,
-    portal,
-    register,
+    setup_lists,
     workflows,
     webhooks,
 )
@@ -51,12 +48,17 @@ from app.services.call_sync import (
 
 logger = logging.getLogger("turing_service")
 
+# Held by one worker, so the regular checks run once however many there are.
+_BACKGROUND_LOCK = "background-checks"
+
 
 async def _sync_loop(app: FastAPI, interval_minutes: float) -> None:
     interval = interval_minutes * 60
     while True:
         await asyncio.sleep(interval)
         try:
+            if not await is_leader(_BACKGROUND_LOCK):
+                continue
             async with get_session_factory()() as session:
                 result = await sync_catalog(session, app.state.voice_engine)
                 await session.commit()
@@ -70,6 +72,8 @@ async def _single_call_sync_loop(app: FastAPI, interval_minutes: float) -> None:
     while True:
         await asyncio.sleep(interval)
         try:
+            if not await is_leader(_BACKGROUND_LOCK):
+                continue
             settings = get_settings()
             async with get_session_factory()() as session:
                 finished = await sync_open_single_calls(
@@ -80,7 +84,7 @@ async def _single_call_sync_loop(app: FastAPI, interval_minutes: float) -> None:
             async with get_session_factory()() as session:
                 recovered = await recover_unnotified_calls(session, settings)
             async with get_session_factory()() as session:
-                batches_recovered = await recover_unnotified_batches(session)
+                batches_recovered = await recover_unnotified_batches(session, settings)
             logger.info(
                 "Single call sync: %d finished, %d recovered, %d batches recovered",
                 finished,
@@ -107,19 +111,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         api_key=settings.voice_engine_api_key,
         base_url=settings.voice_engine_base_url,
         timeout=settings.voice_engine_timeout_seconds,
+        max_attempts=settings.voice_engine_max_attempts,
+        retry_delay=settings.voice_engine_retry_delay_seconds,
+        page_size=settings.voice_engine_page_size,
+        max_pages=settings.voice_engine_max_pages,
     )
-
-    app.state.redis = None
-    if settings.redis_url:
-        try:
-            import redis.asyncio as aioredis
-
-            app.state.redis = aioredis.from_url(
-                settings.redis_url, decode_responses=True
-            )
-            logger.info("Redis connected: %s", settings.redis_url.split("@")[-1])
-        except Exception:
-            logger.exception("Redis init failed — claim links disabled")
 
     sync_task: asyncio.Task[None] | None = None
     if settings.agent_sync_interval_minutes > 0:
@@ -140,8 +136,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if single_call_sync_task is not None:
             single_call_sync_task.cancel()
         await app.state.voice_engine.aclose()
-        if app.state.redis is not None:
-            await app.state.redis.aclose()
         await dispose_engine()
 
 
@@ -163,9 +157,6 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(webhooks.router)
-    app.include_router(register.router, prefix="/v1")
-    app.include_router(portal.router, prefix="/v1")
-    app.include_router(claim.router, prefix="/v1")
     app.include_router(admin.router, prefix="/v1")
     app.include_router(me.router, prefix="/v1")
 
@@ -174,6 +165,7 @@ def create_app() -> FastAPI:
     app.include_router(batches.router, prefix="/v1")
     app.include_router(phone_numbers.router, prefix="/v1")
     app.include_router(agents.router, prefix="/v1")
+    app.include_router(setup_lists.router, prefix="/v1")
     app.include_router(workflows.router, prefix="/v1")
     app.include_router(dates.router, prefix="/v1")
 

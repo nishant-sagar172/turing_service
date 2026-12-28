@@ -12,15 +12,10 @@ not enforcement that a fix landed on a particular day.
 from __future__ import annotations
 
 import asyncio
-import time
-from pathlib import Path
 from typing import Any
 
-import pytest
 
-from app.core.variables import load_variable_overrides
 from app.core.voice_engine import VoiceEngineClient
-from app.services import rate_limit
 from app.services.store import _call_fields_from_execution
 
 # ---------------------------------------------------------------------------
@@ -70,51 +65,3 @@ def test_schedule_batch_serializes_bool_and_json_values_correctly() -> None:
     assert files["is_recurring"] == (None, "true")
     assert files["meta"] == (None, '{"a": 1}')
     assert files["tags"] == (None, "[1, 2]")
-
-
-# ---------------------------------------------------------------------------
-# B-7: load_variable_overrides must reflect a file edit without a process
-# restart. Currently defeated by @lru_cache keyed on the path string.
-# ---------------------------------------------------------------------------
-
-
-def test_load_variable_overrides_reflects_file_edit_without_restart(
-    tmp_path: Path,
-) -> None:
-    load_variable_overrides.cache_clear()
-    path = tmp_path / "overrides.json"
-
-    path.write_text('{"agent-1": {"optional": ["nickname"]}}', encoding="utf-8")
-    first = load_variable_overrides(str(path))
-    assert first == {"agent-1": {"optional": ["nickname"]}}
-
-    path.write_text('{"agent-1": {"optional": ["age"]}}', encoding="utf-8")
-    second = load_variable_overrides(str(path))
-
-    assert second == {"agent-1": {"optional": ["age"]}}
-
-
-# ---------------------------------------------------------------------------
-# B-8: the in-memory rate-limit fallback must not retain a bucket key once
-# its window has fully expired — otherwise the dict grows without bound as
-# new source IPs hit an open endpoint like POST /v1/register.
-# ---------------------------------------------------------------------------
-
-
-def test_memory_rate_limit_drops_expired_bucket_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rate_limit._attempts.clear()
-    real_monotonic = time.monotonic
-    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic())
-
-    rate_limit._memory_hit(bucket="1.2.3.4", limit=3, window_seconds=60)
-    assert "1.2.3.4" in rate_limit._attempts
-
-    # Advance well past the window, then hit a *different* bucket — a bucket
-    # whose window has fully lapsed and is never touched again must not sit
-    # in the dict forever.
-    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + 1000)
-    rate_limit._memory_hit(bucket="5.6.7.8", limit=3, window_seconds=60)
-
-    assert "1.2.3.4" not in rate_limit._attempts

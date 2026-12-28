@@ -5,12 +5,14 @@ Tenant/admin authentication itself happens in ``AuthMiddleware``
 already established, so handlers get a typed tenant without re-deriving it.
 """
 
-from typing import Any, cast
+import uuid
+from typing import cast
 
 from fastapi import HTTPException, Request
 
 from app.auth import TenantContext
 from app.core.voice_engine import VoiceEngineClient
+from app.schemas.ids import parse_id
 
 
 def get_voice_engine(request: Request) -> VoiceEngineClient:
@@ -36,6 +38,19 @@ def get_current_tenant(request: Request) -> TenantContext:
     return cast(TenantContext, tenant)
 
 
-def get_redis(request: Request) -> Any:
-    """Return the process-wide async Redis client, or None when unconfigured."""
-    return getattr(request.app.state, "redis", None)
+def get_center_id(request: Request) -> uuid.UUID:
+    """Return the centre AuthMiddleware read from X-Center-Id."""
+    return cast(uuid.UUID, request.state.center_id)
+
+
+def require_patient_id(request: Request) -> None:
+    """A request about one call names its patient, or "none" for a call linked to nobody."""
+    patient_id = request.headers.get("X-Patient-Id", "").strip().lower()
+    if patient_id != "none" and parse_id(patient_id) is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "missing_patient_id",
+                "message": "Missing or invalid X-Patient-Id.",
+            },
+        )

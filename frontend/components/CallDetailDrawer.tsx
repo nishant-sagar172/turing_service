@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "@/lib/api";
 import { adminApi } from "@/lib/adminApi";
 import AudioPlayer from "@/components/AudioPlayer";
 import { dispositionColor, outcomeColor, outcomeLabel } from "@/lib/outcomes";
@@ -80,13 +79,11 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function CallDetailDrawer({
-  mode,
   clientId,
   callId,
   onClose,
 }: {
-  mode: "admin" | "tenant";
-  clientId?: string;
+  clientId: string;
   callId: string;
   onClose: () => void;
 }) {
@@ -100,14 +97,10 @@ export default function CallDetailDrawer({
   useEffect(() => { setMounted(true); }, []);
 
   const fetchDetail = () =>
-    mode === "admin" && clientId
-      ? adminApi.getClientCallDetail(clientId, callId)
-      : api.getCallDetail(callId);
+    adminApi.getClientCallDetail(clientId, callId);
 
   const runAnalyzeCall = () =>
-    mode === "admin" && clientId
-      ? adminApi.analyzeClientCall(clientId, callId)
-      : api.analyzeCall(callId);
+    adminApi.analyzeClientCall(clientId, callId);
 
   useEffect(() => {
     setLoading(true);
@@ -116,7 +109,7 @@ export default function CallDetailDrawer({
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, clientId, callId]);
+  }, [clientId, callId]);
 
   async function runAnalyze() {
     setAnalyzing(true);

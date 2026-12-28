@@ -8,9 +8,10 @@ the name across the boundary invites passing ``ip_admission`` where ``ipd``
 belongs.
 
 A workflow decides which call outcomes the classifier may assign and which
-outcome definitions get spliced into the system prompt. Adding one means adding
-ONE entry here — the outcome set, the prompt section, the schema enum, the
-validation pattern and the console dropdown all derive from this registry.
+outcome definitions go into its instructions. Adding one means adding ONE entry
+here — the outcome set, the instructions, the schema enum, the validation pattern
+and the console dropdown all derive from this registry. What each outcome means is
+in analysis_prompt.py.
 
 Dependency-free (no app imports) so schemas, services and routers can all read
 it without an import cycle.
@@ -53,29 +54,6 @@ _IPD_EXTRA_OUTCOMES = frozenset(
     }
 )
 
-_IPD_PROMPT_SECTION = """
-
-- insurance_concern: Decision on hold because of an insurance/TPA approval or \
-coverage question.
-  Signals: "insurance se hoga kya", "TPA approval pending", "cashless milega"
-
-- loan_required: Patient needs financing help (EMI/medical loan) to afford \
-the treatment.
-  Signals: "EMI ka option hai", "loan mil sakta hai", "installments mein"
-
-- on_medications: Patient is currently on a course of medicines and the \
-admission/procedure is deferred until it is done.
-  Signals: "dawai chal rahi hai", "doctor ne 2 weeks bola hai"
-
-- waiting_reports: Diagnostic tests (labs/scans) are done but results are \
-not back yet, so the decision is paused.
-  Signals: "reports aane do", "test hua hai results pending", \
-"report test karke aana hai"
-
-- medical_clearance_pending: Needs a fitness/clearance sign-off from another \
-specialist (e.g. cardiac, anaesthesia) before proceeding.
-  Signals: "cardiac clearance chahiye", "anaesthesia clearance pending\""""
-
 
 @dataclass(frozen=True)
 class Workflow:
@@ -83,7 +61,6 @@ class Workflow:
     label: str
     description: str
     extra_outcomes: frozenset[str] = frozenset()
-    prompt_section: str = ""
 
     @property
     def outcomes(self) -> frozenset[str]:
@@ -103,11 +80,10 @@ WORKFLOWS: dict[str, Workflow] = {
         description="In-patient admission coordination — adds insurance, loan, "
         "medications, reports and clearance outcomes.",
         extra_outcomes=_IPD_EXTRA_OUTCOMES,
-        prompt_section=_IPD_PROMPT_SECTION,
     ),
     # Registered so campaigns can be tagged and reported on today. Their
     # speciality-specific outcomes are not defined yet, so they currently share
-    # the common set — add extra_outcomes + prompt_section here when they are.
+    # the common set — add extra_outcomes here when they are.
     "cancer_workflow": Workflow(
         code="cancer_workflow",
         label="Cancer care",

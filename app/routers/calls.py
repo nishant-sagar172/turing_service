@@ -7,30 +7,29 @@ from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.auth import TenantContext
 from app.config import Settings, get_settings
+from app.core.call_status import TERMINAL_STATUSES
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.db.models import Call, CallAnalysis
 from app.db.session import get_session
-from app.dependencies import get_current_tenant, get_voice_engine
+from app.dependencies import (
+    get_current_tenant,
+    get_voice_engine,
+    require_patient_id,
+)
 from app.schemas.analysis import (
     CallAnalysisResult,
     CallDetail,
     CallListItem,
     CallListResponse,
 )
-from app.schemas.calls import MakeCallRequest, MakeCallResponse, StopCallResponse
 from app.services.analysis import analyze_call
-from app.services.call_placement import place_call
 from app.services.dispositions import legacy_outcome_filter_values
 from app.services.call_sync import complete_call, sync_execution
-from app.services.store import (
-    TERMINAL_STATUSES,
-    get_call_by_voice_id,
-)
-from app.services.tenants import get_config
+from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
+from app.services.tenants import get_or_create_config
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -54,25 +53,6 @@ def _call_list_item(call: Call) -> CallListItem:
         recording_url=call.recording_url,
         created_at=call.created_at.isoformat() if call.created_at else None,
         analysis=_analysis_result(call.analysis),
-    )
-
-
-@router.post("", response_model=MakeCallResponse, status_code=201)
-async def make_call(
-    body: MakeCallRequest,
-    validate: bool | None = None,
-    tenant: TenantContext = Depends(get_current_tenant),
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
-    settings: Settings = Depends(get_settings),
-    session: AsyncSession = Depends(get_session),
-) -> MakeCallResponse:
-    return await place_call(
-        session,
-        client_id=tenant.client_id,
-        body=body,
-        voice_engine=voice_engine,
-        settings=settings,
-        validate=validate,
     )
 
 
@@ -131,9 +111,7 @@ async def list_calls(
     needs_analysis_join = bool(call_outcome or disposition_status or urgency or outcome)
 
     count_query = select(func.count()).select_from(Call)
-    page_query = select(Call).options(
-        selectinload(Call.analysis), selectinload(Call.batch)
-    )
+    page_query = select(Call).options(*CALL_LIST_OPTIONS)
     if needs_analysis_join:
         count_query = count_query.join(CallAnalysis, CallAnalysis.call_id == Call.id)
         page_query = page_query.join(CallAnalysis, CallAnalysis.call_id == Call.id)
@@ -160,7 +138,11 @@ async def list_calls(
     )
 
 
-@router.get("/{execution_id}", response_model=CallDetail)
+@router.get(
+    "/{execution_id}",
+    response_model=CallDetail,
+    dependencies=[Depends(require_patient_id)],
+)
 async def get_call(
     execution_id: str,
     background_tasks: BackgroundTasks,
@@ -224,37 +206,11 @@ async def get_call(
     )
 
 
-@router.post("/{execution_id}/stop", response_model=StopCallResponse)
-async def stop_call(
-    execution_id: str,
-    background_tasks: BackgroundTasks,
-    tenant: TenantContext = Depends(get_current_tenant),
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
-    settings: Settings = Depends(get_settings),
-    session: AsyncSession = Depends(get_session),
-) -> StopCallResponse:
-    call = await get_call_by_voice_id(session, tenant.client_id, execution_id)
-    if call is None:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "error": "not_found",
-                "message": f"No call with execution id '{execution_id}'.",
-            },
-        )
-
-    result = await voice_engine.stop_call(execution_id)
-    response = StopCallResponse.model_validate(result)
-    if response.status:
-        was_open = call.status not in TERMINAL_STATUSES
-        call.status = response.status
-        if was_open and call.status in TERMINAL_STATUSES:
-            await session.commit()
-            background_tasks.add_task(complete_call, call.id, settings)
-    return response
-
-
-@router.post("/{execution_id}/analyze", response_model=CallAnalysisResult)
+@router.post(
+    "/{execution_id}/analyze",
+    response_model=CallAnalysisResult,
+    dependencies=[Depends(require_patient_id)],
+)
 async def analyze_call_endpoint(
     execution_id: str,
     tenant: TenantContext = Depends(get_current_tenant),
@@ -281,7 +237,7 @@ async def analyze_call_endpoint(
             },
         )
 
-    client_config = await get_config(session, tenant.client_id)
+    client_config = await get_or_create_config(session, tenant.client_id)
     analysis = await analyze_call(session, call, settings, client_config)
     if analysis is None:
         raise HTTPException(

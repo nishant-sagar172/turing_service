@@ -30,11 +30,10 @@ export function middleware(req: NextRequest) {
 
 export const config = {
   // Matches operator console pages only. Explicitly excludes:
-  //  - /api/**    (tenant + public backend calls incl. /api/login — never gate)
+  //  - /api/**    (backend calls incl. /api/login — never gate)
   //  - /proxy/**  (the admin proxy route handler does its own real auth check)
   //  - /_next/**  (framework internals)
   //  - /login     (the login page itself — avoid a redirect loop)
-  //  - /register, /claim/*, /portal (client-facing (public) routes — must stay ungated)
   //  - favicon.ico and any path containing a dot (static assets)
-  matcher: ["/((?!api|proxy|_next|login|register|claim|portal|favicon\\.ico|.*\\..*).*)"],
+  matcher: ["/((?!api|proxy|_next|login|favicon\\.ico|.*\\..*).*)"],
 };

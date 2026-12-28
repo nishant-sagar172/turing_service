@@ -88,7 +88,7 @@ class _StubTransport:
 def _client_with(
     pages: list[dict[str, Any]],
 ) -> tuple[VoiceEngineClient, _StubTransport]:
-    client = VoiceEngineClient.__new__(VoiceEngineClient)
+    client = VoiceEngineClient(api_key="k", base_url="https://example.invalid")
     stub = _StubTransport(pages)
     client.request = stub.request  # type: ignore[method-assign]
     return client, stub

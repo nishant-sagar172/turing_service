@@ -1,16 +1,12 @@
 import json
+import uuid
 
 from fastapi import (
     APIRouter,
     BackgroundTasks,
     Depends,
-    File,
-    Form,
     HTTPException,
-    Query,
-    UploadFile,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.call_status import normalize_batch_status
@@ -20,10 +16,9 @@ from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.core.csv_utils import CONTACT_COLUMN, recipients_to_csv
 from app.db.models import Batch
 from app.db.session import get_session
-from app.dependencies import get_current_tenant, get_voice_engine
+from app.dependencies import get_center_id, get_current_tenant, get_voice_engine
 from app.schemas.batches import (
     BatchActionResponse,
-    BatchMetricsResponse,
     BatchSummary,
     CreateBatchRequest,
     CreateBatchResponse,
@@ -31,16 +26,14 @@ from app.schemas.batches import (
     ScheduleBatchResponse,
 )
 from app.schemas.calls import ExecutionResponse, RetryConfig
+from app.schemas.ids import LINK_FIELDS
 from app.services import agent_sync
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import notify_batch_status
-from app.services.outcome_notifier import build_batch_event
 from app.services.store import (
-    batch_metrics,
     get_batch_by_voice_id,
     record_batch,
 )
-from app.services.workflows import VALID_WORKFLOW_CODES
 from app.services.tenants import get_config
 from app.services.variables import check, resolve_variables
 
@@ -105,6 +98,7 @@ async def create_batch(
     body: CreateBatchRequest,
     validate: bool | None = None,
     tenant: TenantContext = Depends(get_current_tenant),
+    center_id: uuid.UUID = Depends(get_center_id),
     voice_engine: VoiceEngineClient = Depends(get_voice_engine),
     settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_session),
@@ -117,7 +111,6 @@ async def create_batch(
         contract = await resolve_variables(
             voice_engine,
             body.agent_id,
-            settings,
             session=session,
             client_id=tenant.client_id,
         )
@@ -128,7 +121,7 @@ async def create_batch(
             # included, so it counts as provided; it is only excluded from the
             # unused-variable warning, which it would otherwise always trip.
             missing, extra = check(set(recipient), contract)
-            extra_seen.update(name for name in extra if name != CONTACT_COLUMN)
+            extra_seen.update(set(extra) - LINK_FIELDS - {CONTACT_COLUMN})
             if missing:
                 row_errors.append({"row": index, "missing": missing})
         if row_errors:
@@ -167,84 +160,13 @@ async def create_batch(
     await record_batch(
         session,
         client_id=tenant.client_id,
+        center_id=center_id,
         agent_id=body.agent_id,
         from_number=from_numbers[0] if from_numbers else None,
-        retry_config=(
-            body.retry_config.model_dump(exclude_none=True)
-            if body.retry_config
-            else None
-        ),
-        recipients=body.recipients,
         total_count=len(body.recipients),
         voice_batch_id=response.batch_id,
         status=normalize_batch_status(response.state),
         workflow_code=body.workflow_code,
-    )
-    return response
-
-
-@router.post("/upload", response_model=CreateBatchResponse, status_code=201)
-async def create_batch_from_csv(
-    agent_id: str = Form(...),
-    file: UploadFile = File(...),
-    from_phone_numbers: str | None = Form(
-        default=None,
-        description='JSON array string, e.g. ["+91..."].',
-    ),
-    workflow_code: str | None = Form(
-        default=None,
-        description="Optional calling workflow (see GET /v1/workflows).",
-    ),
-    webhook_url: str | None = Form(default=None),
-    tenant: TenantContext = Depends(get_current_tenant),
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
-    settings: Settings = Depends(get_settings),
-    session: AsyncSession = Depends(get_session),
-) -> CreateBatchResponse:
-    await _require_agent_enabled(session, tenant, agent_id)
-
-    if workflow_code is not None and workflow_code not in VALID_WORKFLOW_CODES:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "invalid_workflow_code",
-                "message": f"workflow_code must be one of: {', '.join(sorted(VALID_WORKFLOW_CODES))}",
-            },
-        )
-
-    numbers: list[str] | None = None
-    if from_phone_numbers is not None:
-        try:
-            parsed = json.loads(from_phone_numbers)
-        except ValueError:
-            parsed = None
-        numbers = parsed if isinstance(parsed, list) and parsed else None
-    if numbers is None:
-        numbers = await _resolve_from_numbers(session, tenant, settings, None)
-
-    csv_bytes = await file.read()
-    total = max(csv_bytes.count(b"\n") - 1, 0)  # rows minus header (approx.)
-
-    result = await voice_engine.create_batch(
-        agent_id=agent_id,
-        csv_bytes=csv_bytes,
-        file_name=file.filename or "recipients.csv",
-        from_phone_numbers=numbers,
-        webhook_url=webhook_url or _default_webhook_url(settings),
-    )
-    response = CreateBatchResponse.model_validate(result)
-
-    await record_batch(
-        session,
-        client_id=tenant.client_id,
-        agent_id=agent_id,
-        from_number=numbers[0] if numbers else None,
-        retry_config=None,
-        recipients=None,  # raw CSV: no structured snapshot
-        total_count=total,
-        voice_batch_id=response.batch_id,
-        status=normalize_batch_status(response.state),
-        workflow_code=workflow_code,
     )
     return response
 
@@ -265,96 +187,6 @@ async def schedule_batch(
     batch.status = normalize_batch_status(response.state) or "scheduled"
     batch.scheduled_at = body.scheduled_at
     return response
-
-
-@router.get("", response_model=list[BatchSummary])
-async def list_batches(
-    agent_id: str | None = Query(default=None),
-    status: str | None = Query(default=None),
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> list[BatchSummary]:
-    """All of this tenant's batches across every agent — unlike ``by-agent``,
-    which scopes to a single agent. Reads turing's own records only."""
-    filters = [Batch.client_id == tenant.client_id]
-    if agent_id:
-        filters.append(Batch.agent_id == agent_id)
-    if status:
-        filters.append(Batch.status == status)
-    result = await session.execute(
-        select(Batch).where(*filters).order_by(Batch.created_at.desc()).limit(200)
-    )
-    batches = result.scalars().all()
-    return [
-        BatchSummary.model_validate(
-            {
-                "batch_id": batch.voice_batch_id,
-                "internal_id": str(batch.id),
-                "status": batch.status,
-                "agent_id": batch.agent_id,
-                "scheduled_at": batch.scheduled_at,
-                "from_phone_numbers": [batch.from_number]
-                if batch.from_number
-                else None,
-                "valid_contacts": batch.valid_count,
-                "total_contacts": batch.total_count,
-                "created_at": batch.created_at.isoformat()
-                if batch.created_at
-                else None,
-                "updated_at": batch.updated_at.isoformat()
-                if batch.updated_at
-                else None,
-            }
-        )
-        for batch in batches
-    ]
-
-
-@router.get("/by-agent/{agent_id}", response_model=list[BatchSummary])
-async def list_agent_batches(
-    agent_id: str,
-    limit: int = Query(default=200, ge=1, le=500),
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> list[BatchSummary]:
-    """Reads turing's own records, filtered by tenant — never the live voice
-    engine, which has no notion of tenants and would leak other clients'
-    batches for the same agent.
-
-    ``limit`` defaults to 200, matching the sibling batch listing. This query
-    was previously unbounded, so a long-running agent returned its entire
-    history in one response.
-    """
-    result = await session.execute(
-        select(Batch)
-        .where(Batch.client_id == tenant.client_id, Batch.agent_id == agent_id)
-        .order_by(Batch.created_at.desc())
-        .limit(limit)
-    )
-    batches = result.scalars().all()
-    return [
-        BatchSummary.model_validate(
-            {
-                "batch_id": batch.voice_batch_id,
-                "internal_id": str(batch.id),
-                "status": batch.status,
-                "agent_id": batch.agent_id,
-                "scheduled_at": batch.scheduled_at,
-                "from_phone_numbers": [batch.from_number]
-                if batch.from_number
-                else None,
-                "valid_contacts": batch.valid_count,
-                "total_contacts": batch.total_count,
-                "created_at": batch.created_at.isoformat()
-                if batch.created_at
-                else None,
-                "updated_at": batch.updated_at.isoformat()
-                if batch.updated_at
-                else None,
-            }
-        )
-        for batch in batches
-    ]
 
 
 @router.get("/{batch_id}", response_model=BatchSummary)
@@ -414,16 +246,6 @@ async def get_batch_executions(
     return [ExecutionResponse.model_validate(item) for item in items]
 
 
-@router.get("/{batch_id}/metrics", response_model=BatchMetricsResponse)
-async def get_batch_metrics(
-    batch_id: str,
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> BatchMetricsResponse:
-    batch = await _get_batch_or_404(session, tenant, batch_id)
-    return BatchMetricsResponse(**(await batch_metrics(session, batch)))
-
-
 @router.post("/{batch_id}/stop", response_model=BatchActionResponse)
 async def stop_batch(
     batch_id: str,
@@ -438,9 +260,9 @@ async def stop_batch(
     response = BatchActionResponse.model_validate(result)
     batch.status = normalize_batch_status(response.state) or "stopped"
     batch.notified_at = None
-    background_tasks.add_task(
-        notify_batch_status, batch.id, batch.client_id, build_batch_event(batch)
-    )
+    # The notification reads the batch from its own session.
+    await session.commit()
+    background_tasks.add_task(notify_batch_status, batch.id)
     return response
 
 

@@ -3,14 +3,11 @@
 import { useEffect, useState, useCallback, Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
 import { adminApi } from "@/lib/adminApi";
 import AudioPlayer from "@/components/AudioPlayer";
 import CallDetailDrawer from "@/components/CallDetailDrawer";
 import type {
   AnalyticsOverview,
-  BatchMetrics,
-  BatchSummary,
   CallListItem,
   CallListResponse,
   ClientBatchSummary,
@@ -78,15 +75,11 @@ function BatchDetailInner() {
   const params = useParams();
   const searchParams = useSearchParams();
   const voiceBatchId = decodeURIComponent(params.id as string);
-  const adminClientId = searchParams.get("client"); // present → admin mode
-  const isAdmin = !!adminClientId;
+  const clientId = searchParams.get("client") ?? "";
 
-  // Batch header — either BatchSummary (tenant) or ClientBatchSummary (admin)
-  const [batchSummary, setBatchSummary] = useState<BatchSummary | null>(null);
-  const [adminBatch, setAdminBatch] = useState<ClientBatchSummary | null>(null);
+  const [batch, setBatch] = useState<ClientBatchSummary | null>(null);
   const [internalId, setInternalId] = useState<string | null>(null);
 
-  const [metrics, setMetrics] = useState<BatchMetrics | null>(null);
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
   const [calls, setCalls] = useState<CallListItem[]>([]);
   const [callsTotal, setCallsTotal] = useState(0);
@@ -94,8 +87,6 @@ function BatchDetailInner() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
-  const [actionErr, setActionErr] = useState<string | null>(null);
 
   // Call-list filters (this page only)
   const [dispositionFilter, setDispositionFilter] = useState("");
@@ -111,56 +102,30 @@ function BatchDetailInner() {
       urgency: urgencyFilter || undefined,
       q: appliedQuery || undefined,
     };
-    return isAdmin && adminClientId
-      ? adminApi.listClientCalls(adminClientId, params).catch(() => null)
-      : (api.listCalls(params).catch(() => null) as Promise<CallListResponse | null>);
-  }, [isAdmin, adminClientId, dispositionFilter, urgencyFilter, appliedQuery]);
+    return adminApi.listClientCalls(clientId, params).catch(() => null);
+  }, [clientId, dispositionFilter, urgencyFilter, appliedQuery]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      if (isAdmin && adminClientId) {
-        // Admin mode: find batch in the client's batch list by voice_batch_id
-        const batchList = await adminApi.listClientBatches(adminClientId);
-        const found = batchList.find(b => b.voice_batch_id === voiceBatchId) ?? batchList[0] ?? null;
-        setAdminBatch(found);
-        const iid = found?.id ?? null;
-        setInternalId(iid);
+      if (!clientId) throw new Error("Open this batch from the Batches page.");
+      const batchList = await adminApi.listClientBatches(clientId);
+      const found = batchList.find(b => b.voice_batch_id === voiceBatchId) ?? batchList[0] ?? null;
+      setBatch(found);
+      const iid = found?.id ?? null;
+      setInternalId(iid);
 
-        if (iid) {
-          const [ov, callsData] = await Promise.all([
-            adminApi.getClientAnalyticsOverview(adminClientId, { batch_id: iid }).catch(() => null),
-            fetchCallsList(iid, 1),
-          ]);
-          setOverview(ov);
-          if (callsData) {
-            setCalls(callsData.items ?? []);
-            setCallsTotal(callsData.total ?? 0);
-            setCallPage(1);
-          }
-        }
-      } else {
-        // Tenant mode
-        const batchData = await api.getBatch(voiceBatchId);
-        setBatchSummary(batchData);
-        const iid = batchData.internal_id ?? null;
-        setInternalId(iid);
-
-        const [metricsData, callsData] = await Promise.all([
-          api.getBatchMetrics(voiceBatchId).catch(() => null),
-          iid ? fetchCallsList(iid, 1) : Promise.resolve(null),
+      if (iid) {
+        const [ov, callsData] = await Promise.all([
+          adminApi.getClientAnalyticsOverview(clientId, { batch_id: iid }).catch(() => null),
+          fetchCallsList(iid, 1),
         ]);
-        setMetrics(metricsData);
+        setOverview(ov);
         if (callsData) {
           setCalls(callsData.items ?? []);
           setCallsTotal(callsData.total ?? 0);
           setCallPage(1);
-        }
-
-        if (iid) {
-          const ov = await api.analyticsOverview({ batch_id: iid }).catch(() => null);
-          setOverview(ov);
         }
       }
     } catch (e: unknown) {
@@ -168,7 +133,7 @@ function BatchDetailInner() {
     } finally {
       setLoading(false);
     }
-  }, [voiceBatchId, isAdmin, adminClientId, fetchCallsList]);
+  }, [voiceBatchId, clientId, fetchCallsList]);
 
   const loadCallsPage = useCallback(async (p: number) => {
     if (!internalId) return;
@@ -192,25 +157,15 @@ function BatchDetailInner() {
     setAppliedQuery(contactQuery.trim());
   }
 
-  async function runAction(fn: () => Promise<unknown>, ok: string) {
-    setActionMsg(null); setActionErr(null);
-    try { await fn(); setActionMsg(ok); load(); }
-    catch (e: unknown) { setActionErr(e instanceof Error ? e.message : String(e)); }
-  }
-
-  // Unified batch header fields
-  const status = batchSummary?.status ?? adminBatch?.status ?? null;
-  const agentId = batchSummary?.agent_id ?? adminBatch?.agent_id ?? null;
-  const scheduledAt = batchSummary?.scheduled_at ?? adminBatch?.scheduled_at ?? null;
-  const createdAt = batchSummary?.created_at ?? adminBatch?.created_at ?? null;
-  const totalContacts = batchSummary?.total_contacts ?? adminBatch?.total_count ?? null;
-  const validContacts = batchSummary?.valid_contacts ?? null;
-  const fromNumbers = batchSummary?.from_phone_numbers ?? null;
+  const status = batch?.status ?? null;
+  const agentId = batch?.agent_id ?? null;
+  const scheduledAt = batch?.scheduled_at ?? null;
+  const createdAt = batch?.created_at ?? null;
 
   const statusBadgeClass = !status ? "warn" : status === "completed" ? "ok" : ["failed","stopped","deleted"].includes(status) ? "err" : "warn";
   const pages = Math.ceil(callsTotal / PAGE_SIZE);
 
-  const backHref = isAdmin && adminClientId ? `/batches?client=${adminClientId}` : "/batches";
+  const backHref = clientId ? `/batches?client=${clientId}` : "/batches";
 
   return (
     <div className="page-enter">
@@ -238,7 +193,7 @@ function BatchDetailInner() {
         </div>
       )}
 
-      {!loading && (batchSummary || adminBatch) && (
+      {!loading && batch && (
         <>
           {/* Summary */}
           <div className="card">
@@ -253,9 +208,8 @@ function BatchDetailInner() {
               <div className="stat-card">
                 <div className="stat-label">Contacts</div>
                 <div className="stat-value">
-                  {validContacts != null ? `${validContacts} / ${totalContacts}` : totalContacts ?? "—"}
+                  {batch.total_count}
                 </div>
-                {validContacts != null && <div className="stat-sub">valid / total</div>}
               </div>
               <div className="stat-card">
                 <div className="stat-label">Scheduled</div>
@@ -267,42 +221,8 @@ function BatchDetailInner() {
                   {createdAt ? String(createdAt).slice(0, 16) : "—"}
                 </div>
               </div>
-              {fromNumbers && fromNumbers.length > 0 && (
-                <div className="stat-card">
-                  <div className="stat-label">From number</div>
-                  <div className="stat-value" style={{ fontSize: 13 }}>{fromNumbers[0]}</div>
-                </div>
-              )}
             </div>
-
-            {actionMsg && <div style={{ background: "rgba(55,201,120,0.10)", border: "1px solid rgba(55,201,120,0.35)", color: "var(--green)", borderRadius: 8, padding: "8px 12px", fontSize: 13, marginTop: 12 }}>{actionMsg}</div>}
-            {actionErr && <div className="error-box" style={{ marginTop: 12 }}>{actionErr}</div>}
-            {!isAdmin && status && !["completed","deleted"].includes(status) && (
-              <div className="btn-row" style={{ marginTop: 16 }}>
-                {status !== "stopped" && (
-                  <button className="danger" onClick={() => runAction(() => api.stopBatch(voiceBatchId), "Batch stopped.")}>Stop batch</button>
-                )}
-                <button className="danger" onClick={() => runAction(() => api.deleteBatch(voiceBatchId), "Batch deleted.")}>Delete batch</button>
-              </div>
-            )}
           </div>
-
-          {/* Execution metrics (tenant only — from Bolna) */}
-          {metrics && Object.keys(metrics).length > 0 && (
-            <div className="card">
-              <h2>Execution metrics</h2>
-              <div className="stat-grid">
-                {Object.entries(metrics).map(([k, v]) => (
-                  <div key={k} className="stat-card">
-                    <div className="stat-label">{k.replace(/_/g, " ")}</div>
-                    <div className="stat-value" style={{ fontSize: typeof v === "number" && v > 999 ? 16 : 20 }}>
-                      {typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(2)) : String(v ?? "—")}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Call volume */}
           {overview && (
@@ -490,8 +410,7 @@ function BatchDetailInner() {
 
       {selectedCallId && (
         <CallDetailDrawer
-          mode={isAdmin ? "admin" : "tenant"}
-          clientId={adminClientId ?? undefined}
+          clientId={clientId}
           callId={selectedCallId}
           onClose={() => setSelectedCallId(null)}
         />

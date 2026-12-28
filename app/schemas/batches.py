@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.schemas.ids import PATIENT_ID_FIELD, parse_id
 from app.schemas.calls import RetryConfig, normalize_scheduled_at
 from app.services.workflows import WORKFLOW_CODE_PATTERN
 
@@ -15,13 +16,15 @@ CONTACT_COLUMN = "contact_number"
 class CreateBatchRequest(BaseModel):
     """Create a batch from a JSON list of recipients (converted to CSV for Bolna).
 
-    Each recipient must include ``contact_number`` (E.164). Any other keys
-    become dynamic prompt variables for that call.
+    Each recipient must include ``contact_number`` (E.164) and
+    ``kalaam_patient_id`` (empty when the number is linked to no patient). Any
+    other keys become dynamic prompt variables for that call.
     """
 
     agent_id: str = Field(description="Bolna agent id used for every call.")
     recipients: list[dict[str, Any]] = Field(
-        description="List of recipients; each needs a 'contact_number' key.",
+        description="List of recipients; each needs a 'contact_number' and a "
+        "'kalaam_patient_id' key.",
         min_length=1,
     )
     from_phone_numbers: list[str] | None = Field(
@@ -48,6 +51,12 @@ class CreateBatchRequest(BaseModel):
             if not str(recipient.get(CONTACT_COLUMN, "")).strip():
                 raise ValueError(
                     f"recipient at index {index} is missing '{CONTACT_COLUMN}'"
+                )
+            patient_id = recipient.get(PATIENT_ID_FIELD)
+            if patient_id != "" and parse_id(patient_id) is None:
+                raise ValueError(
+                    f"recipient at index {index} has a missing or invalid "
+                    f"'{PATIENT_ID_FIELD}'"
                 )
         return self
 
@@ -110,25 +119,3 @@ class BatchSummary(BaseModel):
     execution_status: dict[str, Any] | None = None
     created_at: str | None = None
     updated_at: str | None = None
-
-
-class BatchListResponse(BaseModel):
-    items: list[BatchSummary]
-    total: int
-    page: int
-    page_size: int
-    pages: int
-
-
-class BatchMetricsResponse(BaseModel):
-    batch_id: str
-    voice_batch_id: str | None
-    status: str
-    total_recipients: int
-    calls_tracked: int
-    by_status: dict[str, int]
-    completed: int
-    terminal: int
-    success_rate: float | None
-    total_cost: float
-    avg_duration_seconds: float | None

@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
@@ -25,58 +25,52 @@ async def sync_catalog(
 ) -> dict[str, int]:
     """Refresh ``phone_number_catalog`` from the voice engine."""
     numbers = await client.list_phone_numbers()
-    now = datetime.now(timezone.utc)
-    seen: set[str] = set()
-
+    snapshots: dict[str, dict[str, Any]] = {}
     for item in numbers if isinstance(numbers, list) else []:
         if not isinstance(item, dict):
             continue
         item_d = cast(dict[str, Any], item)
         number = str(item_d.get("phone_number") or "").strip()
-        if not number:
-            continue
-        seen.add(number)
-        await _upsert(session, number, item_d, now)
+        if number:
+            snapshots[number] = item_d
+    if not snapshots:
+        # Taking this as "every number is gone" would hide every client's numbers.
+        logger.warning("Voice engine returned no phone numbers; catalog left as it is")
+        return {"synced": 0, "removed": 0}
 
-    removed = await _mark_missing(session, seen, now)
+    now = datetime.now(timezone.utc)
+    result = await session.execute(select(PhoneNumberCatalog))
+    rows = {row.phone_number: row for row in result.scalars().all()}
+    for number, snapshot in snapshots.items():
+        row = rows.get(number)
+        if row is None:
+            row = PhoneNumberCatalog(phone_number=number)
+            session.add(row)
+        renewal_at = snapshot.get("renewal_at")
+        row.telephony_provider = snapshot.get("telephony_provider")
+        row.rented = snapshot.get("rented")
+        row.renewal_at = str(renewal_at) if renewal_at else None
+        row.is_present = True
+
+    removed = [
+        row
+        for number, row in rows.items()
+        if row.is_present and number not in snapshots
+    ]
+    for row in removed:
+        row.is_present = False
+        row.last_synced_at = now
+        logger.warning("Phone number removed from voice engine: %s", row.phone_number)
+
+    # Only real changes are saved row by row; the sync time is one statement.
     await session.flush()
-    return {"synced": len(seen), "removed": removed}
-
-
-async def _upsert(
-    session: AsyncSession, phone_number: str, snapshot: dict[str, Any], now: datetime
-) -> None:
-    result = await session.execute(
-        select(PhoneNumberCatalog).where(
-            PhoneNumberCatalog.phone_number == phone_number
-        )
+    await session.execute(
+        update(PhoneNumberCatalog)
+        .where(PhoneNumberCatalog.is_present.is_(True))
+        .values(last_synced_at=now)
+        .execution_options(synchronize_session=False)
     )
-    row = result.scalar_one_or_none()
-    if row is None:
-        row = PhoneNumberCatalog(phone_number=phone_number)
-        session.add(row)
-    row.telephony_provider = snapshot.get("telephony_provider")
-    row.rented = snapshot.get("rented")
-    row.renewal_at = str(snapshot["renewal_at"]) if snapshot.get("renewal_at") else None
-    row.is_present = True
-    row.snapshot = snapshot
-    row.last_synced_at = now
-
-
-async def _mark_missing(session: AsyncSession, seen: set[str], now: datetime) -> int:
-    result = await session.execute(
-        select(PhoneNumberCatalog).where(PhoneNumberCatalog.is_present.is_(True))
-    )
-    count = 0
-    for row in result.scalars().all():
-        if row.phone_number not in seen:
-            row.is_present = False
-            row.last_synced_at = now
-            count += 1
-            logger.warning(
-                "Phone number removed from voice engine: %s", row.phone_number
-            )
-    return count
+    return {"synced": len(snapshots), "removed": len(removed)}
 
 
 async def list_catalog(session: AsyncSession) -> list[PhoneNumberCatalog]:

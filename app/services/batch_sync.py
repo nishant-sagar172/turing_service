@@ -16,8 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.voice_engine import VoiceEngineClient
 from app.db.models import Batch
-from app.services.analytics import TERMINAL
-from app.services.call_sync import complete_call, sync_execution
+from app.services.call_sync import (
+    calls_owing_completion,
+    complete_call,
+    sync_execution,
+)
+from app.services.store import upsert_batch_calls
 
 logger = logging.getLogger("turing.batch_sync")
 
@@ -29,8 +33,8 @@ async def sync_batch_executions(
     background_tasks: BackgroundTasks,
     settings: Settings,
 ) -> list[dict[str, Any]]:
-    """Fetch every execution for ``batch`` from the voice engine, upsert each
-    into ``calls``, and complete the ones that just finished."""
+    """Fetch every execution for ``batch`` from the voice engine, save them
+    into ``calls``, and complete the finished ones that still owe an outcome."""
     if batch.voice_batch_id is None:
         return []
     result = await voice_engine.get_batch_executions(batch.voice_batch_id)
@@ -41,27 +45,51 @@ async def sync_batch_executions(
         else [],
     )
 
-    for item in items:
-        # Per-item isolation via a savepoint: a malformed execution rolls back
-        # only its own changes, not every prior item's upsert in this pass. The
-        # previous session-wide rollback discarded the whole pass on one bad item.
+    client_id = batch.client_id
+    size = settings.calls_per_statement
+    for start in range(0, len(items), size):
+        chunk = [
+            item
+            for item in items[start : start + size]
+            if item.get("id") or item.get("execution_id")
+        ]
+        for item in chunk:
+            item.setdefault("batch_id", batch.voice_batch_id)
         try:
             async with session.begin_nested():
-                item.setdefault("batch_id", batch.voice_batch_id)
-                call, _ = await sync_execution(session, item, client_id=batch.client_id)
+                await upsert_batch_calls(session, batch, chunk)
         except Exception:
-            logger.exception(
-                "skipping execution %s while syncing batch %s",
-                item.get("id"),
+            logger.warning(
+                "saving batch %s one call at a time",
                 batch.voice_batch_id,
+                exc_info=True,
             )
-            continue
-        # Every terminal call goes to completion; the notified_at claim inside
-        # complete_call makes re-processing a no-op, so a call finished in an
-        # earlier pass is analysed once and forwarded once.
-        if call is not None and call.status in TERMINAL:
-            background_tasks.add_task(complete_call, call.id, settings)
+            await _save_one_by_one(session, batch, chunk)
+        owing = await calls_owing_completion(
+            session,
+            client_id,
+            [str(item.get("id") or item.get("execution_id")) for item in chunk],
+        )
+        for call_id in owing:
+            background_tasks.add_task(complete_call, call_id, settings)
 
     # Background completion reads these rows from its own session.
     await session.commit()
     return items
+
+
+async def _save_one_by_one(
+    session: AsyncSession, batch: Batch, items: list[dict[str, Any]]
+) -> None:
+    """Fallback that skips only the malformed execution, not its whole group."""
+    voice_batch_id, client_id = batch.voice_batch_id, batch.client_id
+    for item in items:
+        try:
+            async with session.begin_nested():
+                await sync_execution(session, item, client_id=client_id)
+        except Exception:
+            logger.exception(
+                "skipping execution %s while syncing batch %s",
+                item.get("id"),
+                voice_batch_id,
+            )

@@ -18,6 +18,11 @@ from typing import Any
 from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.call_status import (
+    CONNECTED_STATUSES,
+    NOT_CONNECTED_STATUSES,
+    TERMINAL_STATUSES,
+)
 from app.db.models import Batch, Call, CallAnalysis
 from app.services.dispositions import roll_up_legacy_outcomes
 from app.schemas.analytics import (
@@ -33,21 +38,6 @@ from app.schemas.analytics import (
     RetryStats,
     TimeseriesPoint,
 )
-
-CONNECTED = frozenset({"completed"})
-NOT_CONNECTED = frozenset(
-    {
-        "no-answer",
-        "busy",
-        "failed",
-        "canceled",
-        "cancelled",
-        "stopped",
-        "error",
-        "balance-low",
-    }
-)
-TERMINAL = CONNECTED | NOT_CONNECTED
 
 
 def _base_filters(
@@ -116,9 +106,11 @@ def _outcome_breakdown(
 async def _fetch_volume_duration_cost(
     session: AsyncSession, filters: list[Any]
 ) -> dict[str, Any]:
-    connected_expr = case((Call.status.in_(CONNECTED), 1), else_=0)
-    not_connected_expr = case((Call.status.in_(NOT_CONNECTED), 1), else_=0)
-    connected_cost_expr = case((Call.status.in_(CONNECTED), Call.cost), else_=None)
+    connected_expr = case((Call.status.in_(CONNECTED_STATUSES), 1), else_=0)
+    not_connected_expr = case((Call.status.in_(NOT_CONNECTED_STATUSES), 1), else_=0)
+    connected_cost_expr = case(
+        (Call.status.in_(CONNECTED_STATUSES), Call.cost), else_=None
+    )
     retry_expr = case((Call.retry_count > 0, 1), else_=0)
     retry_count_expr = case((Call.retry_count > 0, Call.retry_count), else_=None)
 
@@ -179,7 +171,7 @@ async def _fetch_outcome_counts(
         .join(Call, Call.id == CallAnalysis.call_id)
         .where(
             *filters,
-            Call.status.in_(TERMINAL),
+            Call.status.in_(TERMINAL_STATUSES),
             CallAnalysis.call_outcome.isnot(None),
         )
         .group_by(CallAnalysis.call_outcome)
@@ -197,7 +189,7 @@ async def _fetch_disposition_counts(
         .join(Call, Call.id == CallAnalysis.call_id)
         .where(
             *filters,
-            Call.status.in_(TERMINAL),
+            Call.status.in_(TERMINAL_STATUSES),
             CallAnalysis.disposition_status.isnot(None),
         )
         .group_by(CallAnalysis.disposition_status)
@@ -210,7 +202,7 @@ async def _fetch_not_connected_breakdown(
 ) -> dict[str, int]:
     rows = await session.execute(
         select(Call.status, func.count().label("cnt"))
-        .where(*filters, Call.status.in_(NOT_CONNECTED))
+        .where(*filters, Call.status.in_(NOT_CONNECTED_STATUSES))
         .group_by(Call.status)
     )
     return {row.status: row.cnt for row in rows}
@@ -288,9 +280,11 @@ async def get_by_agent(
 ) -> list[AgentStats]:
     base = _base_filters(client_id, date_from, date_to, None, batch_id)
 
-    connected_expr = case((Call.status.in_(CONNECTED), 1), else_=0)
-    not_connected_expr = case((Call.status.in_(NOT_CONNECTED), 1), else_=0)
-    connected_cost_expr = case((Call.status.in_(CONNECTED), Call.cost), else_=None)
+    connected_expr = case((Call.status.in_(CONNECTED_STATUSES), 1), else_=0)
+    not_connected_expr = case((Call.status.in_(NOT_CONNECTED_STATUSES), 1), else_=0)
+    connected_cost_expr = case(
+        (Call.status.in_(CONNECTED_STATUSES), Call.cost), else_=None
+    )
 
     agg_rows = (
         await session.execute(
@@ -339,7 +333,7 @@ async def get_by_agent(
             .join(CallAnalysis, Call.id == CallAnalysis.call_id)
             .where(
                 *base,
-                Call.status.in_(TERMINAL),
+                Call.status.in_(TERMINAL_STATUSES),
                 CallAnalysis.call_outcome.isnot(None),
             )
             .group_by(Call.agent_id, CallAnalysis.call_outcome)
@@ -359,7 +353,7 @@ async def get_by_agent(
             .join(CallAnalysis, Call.id == CallAnalysis.call_id)
             .where(
                 *base,
-                Call.status.in_(TERMINAL),
+                Call.status.in_(TERMINAL_STATUSES),
                 CallAnalysis.disposition_status.isnot(None),
             )
             .group_by(Call.agent_id, CallAnalysis.disposition_status)
@@ -414,9 +408,11 @@ async def get_by_batch(
     base = _base_filters(client_id, date_from, date_to, agent_id, None)
     base_with_batch: list[Any] = [*base, Call.batch_id.isnot(None)]
 
-    connected_expr = case((Call.status.in_(CONNECTED), 1), else_=0)
-    not_connected_expr = case((Call.status.in_(NOT_CONNECTED), 1), else_=0)
-    connected_cost_expr = case((Call.status.in_(CONNECTED), Call.cost), else_=None)
+    connected_expr = case((Call.status.in_(CONNECTED_STATUSES), 1), else_=0)
+    not_connected_expr = case((Call.status.in_(NOT_CONNECTED_STATUSES), 1), else_=0)
+    connected_cost_expr = case(
+        (Call.status.in_(CONNECTED_STATUSES), Call.cost), else_=None
+    )
 
     # Aggregate stats + batch metadata in one JOIN — eliminates per-batch session.get()
     agg_rows = (
@@ -483,7 +479,7 @@ async def get_by_batch(
             .join(CallAnalysis, Call.id == CallAnalysis.call_id)
             .where(
                 *base_with_batch,
-                Call.status.in_(TERMINAL),
+                Call.status.in_(TERMINAL_STATUSES),
                 Call.batch_id.in_(batch_pks),
                 CallAnalysis.call_outcome.isnot(None),
             )
@@ -504,7 +500,7 @@ async def get_by_batch(
             .join(CallAnalysis, Call.id == CallAnalysis.call_id)
             .where(
                 *base_with_batch,
-                Call.status.in_(TERMINAL),
+                Call.status.in_(TERMINAL_STATUSES),
                 Call.batch_id.in_(batch_pks),
                 CallAnalysis.disposition_status.isnot(None),
             )
@@ -565,8 +561,8 @@ async def get_timeseries(
     trunc = "day" if granularity not in {"day", "week"} else granularity
     filters = _base_filters(client_id, date_from, date_to, agent_id, batch_id)
 
-    connected_expr = case((Call.status.in_(CONNECTED), 1), else_=0)
-    not_connected_expr = case((Call.status.in_(NOT_CONNECTED), 1), else_=0)
+    connected_expr = case((Call.status.in_(CONNECTED_STATUSES), 1), else_=0)
+    not_connected_expr = case((Call.status.in_(NOT_CONNECTED_STATUSES), 1), else_=0)
     bucket = func.date_trunc(trunc, Call.created_at).label("bucket")
 
     volume_rows = await session.execute(
@@ -609,18 +605,19 @@ async def get_timeseries(
         )
         .order_by(text("bucket"))
     )
-    for row in outcome_rows:
-        date_str = row.bucket.date().isoformat()
+    for outcome_row in outcome_rows:
+        date_str = outcome_row.bucket.date().isoformat()
         point = points_by_date.get(date_str)
         if point is None:
             continue
-        count = int(row.cnt)
-        point.by_call_outcome[row.call_outcome] = (
-            point.by_call_outcome.get(row.call_outcome, 0) + count
+        count = int(outcome_row.cnt)
+        point.by_call_outcome[outcome_row.call_outcome] = (
+            point.by_call_outcome.get(outcome_row.call_outcome, 0) + count
         )
-        if row.disposition_status is not None:
-            point.by_disposition_status[row.disposition_status] = (
-                point.by_disposition_status.get(row.disposition_status, 0) + count
+        if outcome_row.disposition_status is not None:
+            point.by_disposition_status[outcome_row.disposition_status] = (
+                point.by_disposition_status.get(outcome_row.disposition_status, 0)
+                + count
             )
 
     for point in points_by_date.values():

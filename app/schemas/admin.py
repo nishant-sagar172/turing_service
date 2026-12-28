@@ -2,21 +2,40 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.services.workflows import WORKFLOW_CODE_PATTERN
 
 
+CustomerId = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_lower=True, pattern=r"(?i)^[a-z0-9][a-z0-9_-]{0,127}$"
+    ),
+]
+
+
 class CreateClientRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
+    slug: CustomerId | None = Field(
+        default=None, description="Customer ID: the CLIENT_NAME of its Kalaam."
+    )
     contact_email: EmailStr | None = Field(default=None)
     status: str = Field(default="pending", pattern=r"^(pending|active)$")
 
 
 class UpdateClientRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    slug: CustomerId | None = None
     contact_email: EmailStr | None = Field(default=None)
 
     @field_validator("contact_email", mode="before")
@@ -40,7 +59,6 @@ class ApproveResponse(BaseModel):
     client_id: uuid.UUID
     status: str
     api_key: str
-    claim_url: str | None = None
 
 
 class KeySummary(BaseModel):
@@ -49,7 +67,6 @@ class KeySummary(BaseModel):
     label: str | None
     status: str
     last_used_at: datetime | None
-    expires_at: datetime | None
     created_at: datetime
 
 
@@ -66,31 +83,56 @@ class ClientConfigUpdate(BaseModel):
     default_from_number: str | None = None
     webhook_url: str | None = None
     webhook_secret: str | None = Field(default=None, max_length=128)
-    visible_fields: dict[str, Any] | None = None
-    settings: dict[str, Any] | None = None
-    # LLM analysis overrides — pass null to clear, omit to leave unchanged
+    # These always have a value: omit one to leave it, null is refused.
+    # Ranges are the console's to enforce.
     analysis_llm_provider: str | None = None
     analysis_llm_model: str | None = None
-    analysis_prompt_hint: str | None = None
-    # Write-only: stored encrypted, never returned in responses
-    analysis_llm_api_key: str | None = None
-    # Optional — null clears it and classification falls back to the common set.
     default_workflow_code: str | None = Field(
         default=None, pattern=WORKFLOW_CODE_PATTERN
     )
+    analysis_max_attempts: int | None = None
+    analysis_retry_delay_seconds: float | None = None
+    analysis_hold_hours: int | None = None
+    webhook_timeout_seconds: float | None = None
+    webhook_max_failures: int | None = None
+    results_per_pass: int | None = None
+    results_lookback_days: int | None = None
+    # Write-only: stored encrypted, never returned in responses
+    analysis_llm_api_key: str | None = None
+
+    @model_validator(mode="after")
+    def refuse_empty_settings(self) -> ClientConfigUpdate:
+        may_be_empty = {
+            "default_from_number",
+            "webhook_url",
+            "webhook_secret",
+            "analysis_llm_api_key",
+        }
+        empty = sorted(
+            name
+            for name in self.model_fields_set - may_be_empty
+            if getattr(self, name) in (None, "")
+        )
+        if empty:
+            raise ValueError(f"needs a value: {', '.join(empty)}")
+        return self
 
 
 class ClientConfigResponse(BaseModel):
     default_from_number: str | None
     webhook_url: str | None
     webhook_secret_set: bool
-    visible_fields: dict[str, Any] | None
-    settings: dict[str, Any] | None
-    analysis_llm_provider: str | None
-    analysis_llm_model: str | None
-    analysis_prompt_hint: str | None
+    analysis_llm_provider: str
+    analysis_llm_model: str
     analysis_llm_api_key_set: bool
-    default_workflow_code: str | None
+    default_workflow_code: str
+    analysis_max_attempts: int
+    analysis_retry_delay_seconds: float
+    analysis_hold_hours: int
+    webhook_timeout_seconds: float
+    webhook_max_failures: int
+    results_per_pass: int
+    results_lookback_days: int
 
 
 class SetAgentsRequest(BaseModel):
@@ -100,7 +142,6 @@ class SetAgentsRequest(BaseModel):
 class SyncResponse(BaseModel):
     synced: int
     removed: int
-    drift_events: int
 
 
 class CatalogAgentSummary(BaseModel):
@@ -133,14 +174,6 @@ class BatchSummaryAdmin(BaseModel):
     total_count: int
     scheduled_at: str | None
     created_at: datetime
-
-
-class BatchListResponseAdmin(BaseModel):
-    items: list[BatchSummaryAdmin]
-    total: int
-    page: int
-    page_size: int
-    pages: int
 
 
 class PhoneNumberCatalogSummary(BaseModel):

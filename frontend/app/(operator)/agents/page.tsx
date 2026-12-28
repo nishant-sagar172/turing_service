@@ -59,7 +59,7 @@ export default function AgentsPage() {
           fontSize: 13,
           animation: "page-in 0.25s var(--ease-glass)",
         }}>
-          ✓ Sync complete — {syncResult.synced} synced, {syncResult.removed} removed, {syncResult.drift_events} drift event(s) raised.
+          ✓ Sync complete — {syncResult.synced} synced, {syncResult.removed} removed.
         </div>
       )}
 

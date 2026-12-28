@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import get_settings
+from app.db import locks
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -54,6 +55,7 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 async def dispose_engine() -> None:
     global _engine, _session_factory
     if _engine is not None:
+        await locks.close()
         await _engine.dispose()
         _engine = None
         _session_factory = None

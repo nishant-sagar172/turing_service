@@ -4,7 +4,6 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { adminApi } from "../../../../lib/adminApi";
 import Modal from "../../../../components/Modal";
-import JsonField from "../../../../components/JsonField";
 import AgentVariableForm from "../../../../components/AgentVariableForm";
 import type {
   ClientSummary,
@@ -14,14 +13,13 @@ import type {
   CatalogAgent,
   ClientPhoneNumberEntry,
   PhoneNumberCatalogEntry,
-  DriftEvent,
   AgentVariables,
   ApproveResult,
   WorkflowOption,
 } from "../../../../lib/types";
 import { api } from "../../../../lib/api";
 
-type Tab = "overview" | "keys" | "config" | "agents" | "phone-numbers" | "drift";
+type Tab = "overview" | "keys" | "config" | "agents" | "phone-numbers";
 
 function StatusBadge({ status }: { status: string }) {
   const cls =
@@ -189,7 +187,6 @@ function ConfigTab({ clientId }: { clientId: string }) {
         setWorkflowsError(e instanceof Error ? e.message : String(e)),
       );
   }, []);
-  const [settingsValid, setSettingsValid] = useState(true);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -204,7 +201,6 @@ function ConfigTab({ clientId }: { clientId: string }) {
   }, [clientId]);
 
   async function save() {
-    if (!settingsValid) return;
     setBusy(true);
     setSaved(false);
     try {
@@ -245,26 +241,20 @@ function ConfigTab({ clientId }: { clientId: string }) {
           <input type="url" value={draft.webhook_url ?? ""} placeholder="https://…"
             onChange={(e) => setDraft({ ...draft, webhook_url: e.target.value || null })} />
         </div>
-        <JsonField
-          label="Settings (JSON)"
-          value={config?.settings ?? null}
-          onChange={(parsed, valid) => { setDraft({ ...draft, settings: parsed as Record<string, unknown> | null }); setSettingsValid(valid); }}
-        />
       </div>
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>LLM analysis config</h2>
         <p className="hint" style={{ marginTop: 0 }}>
-          Overrides system-level LLM defaults for this client's call analysis.
+          The AI that reads this client's finished calls.
         </p>
         <div className="row">
           <div>
             <label>Provider</label>
             <select
               value={draft.analysis_llm_provider ?? ""}
-              onChange={(e) => setDraft({ ...draft, analysis_llm_provider: e.target.value || null })}
+              onChange={(e) => setDraft({ ...draft, analysis_llm_provider: e.target.value, analysis_llm_model: "" })}
             >
-              <option value="">System default</option>
               <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
             </select>
@@ -274,8 +264,7 @@ function ConfigTab({ clientId }: { clientId: string }) {
             <input
               type="text"
               value={draft.analysis_llm_model ?? ""}
-              placeholder="System default"
-              onChange={(e) => setDraft({ ...draft, analysis_llm_model: e.target.value || null })}
+              onChange={(e) => setDraft({ ...draft, analysis_llm_model: e.target.value })}
             />
           </div>
         </div>
@@ -283,9 +272,8 @@ function ConfigTab({ clientId }: { clientId: string }) {
           <label>Default workflow</label>
           <select
             value={draft.default_workflow_code ?? ""}
-            onChange={(e) => setDraft({ ...draft, default_workflow_code: e.target.value || null })}
+            onChange={(e) => setDraft({ ...draft, default_workflow_code: e.target.value })}
           >
-            <option value="">Not set</option>
             {workflows.map((t) => (
               <option key={t.workflow_code} value={t.workflow_code}>{t.label}</option>
             ))}
@@ -296,17 +284,8 @@ function ConfigTab({ clientId }: { clientId: string }) {
             </p>
           )}
           <p className="hint">
-            Used when a call or batch does not set its own workflow. Optional.
+            Used when a call or batch does not set its own workflow.
           </p>
-        </div>
-        <div>
-          <label>Prompt hint (appended to system prompt)</label>
-          <textarea
-            value={draft.analysis_prompt_hint ?? ""}
-            placeholder="Optional context for the LLM classifier…"
-            rows={3}
-            onChange={(e) => setDraft({ ...draft, analysis_prompt_hint: e.target.value || null })}
-          />
         </div>
         <div>
           <label>
@@ -343,7 +322,7 @@ function ConfigTab({ clientId }: { clientId: string }) {
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <button onClick={save} disabled={busy || !settingsValid}>
+        <button onClick={save} disabled={busy}>
           {busy ? <><span className="spinner" />Saving…</> : "Save config"}
         </button>
       </div>
@@ -444,8 +423,7 @@ function AgentsTab({ clientId }: { clientId: string }) {
     }
   }
 
-  const allAgentIds = new Set(catalog.map((c) => c.voice_agent_id));
-  const drifted = clientAgents.filter((ca) => !allAgentIds.has(ca.voice_agent_id));
+  const drifted = clientAgents.filter((ca) => ca.enabled && !ca.is_present);
 
   return (
     <div>
@@ -625,81 +603,6 @@ function PhoneNumbersTab({ clientId }: { clientId: string }) {
   );
 }
 
-// ── Drift tab ─────────────────────────────────────────────────────────────────
-
-function DriftTab({ clientId }: { clientId: string }) {
-  const [events, setEvents] = useState<DriftEvent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const reload = useCallback(() => {
-    setLoading(true);
-    adminApi.getDrift(clientId).then(setEvents).catch((e) => setError(e.message)).finally(() => setLoading(false));
-  }, [clientId]);
-
-  useEffect(() => { reload(); }, [reload]);
-
-  async function acknowledge(eventId: string) {
-    setBusy(true);
-    try {
-      await adminApi.acknowledgeDrift(clientId, eventId);
-      reload();
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div>
-      {error && <div className="error-box">{error}</div>}
-      {!loading && events.length === 0 ? (
-        <div className="empty-state">No drift events — all agents are in sync.</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {loading && (
-            <>
-              {[0, 1].map((i) => (
-                <div key={i} className="card" style={{ padding: 14 }}>
-                  <div className="skeleton skeleton-row w-60" style={{ height: 12 }} />
-                  <div className="skeleton skeleton-row w-40" style={{ height: 12 }} />
-                </div>
-              ))}
-            </>
-          )}
-          {events.map((ev) => (
-            <div key={ev.id} className="card" style={{
-              borderLeft: ev.acknowledged ? "3px solid var(--glass-border)" : "3px solid var(--amber)",
-              padding: "12px 16px",
-            }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                <div>
-                  <code style={{ fontSize: 12 }}>{ev.voice_agent_id}</code>{" "}
-                  <span className="badge warn">{ev.event_type}</span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span className="muted" style={{ fontSize: 12 }}>{new Date(ev.created_at).toLocaleString()}</span>
-                  {ev.acknowledged
-                    ? <span className="badge ok">acknowledged</span>
-                    : (
-                      <button className="secondary" style={{ fontSize: 12, padding: "4px 10px" }}
-                        onClick={() => acknowledge(ev.id)} disabled={busy}>
-                        {busy ? <span className="spinner" /> : null}
-                        Acknowledge
-                      </button>
-                    )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function ClientDetailPage() {
@@ -716,6 +619,7 @@ export default function ClientDetailPage() {
 
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState("");
+  const [editSlug, setEditSlug] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -729,6 +633,7 @@ export default function ClientDetailPage() {
   function startEdit() {
     if (!client) return;
     setEditName(client.name);
+    setEditSlug(client.slug);
     setEditEmail(client.contact_email ?? "");
     setEditError(null);
     setEditing(true);
@@ -740,6 +645,7 @@ export default function ClientDetailPage() {
     try {
       const updated = await adminApi.updateClient(clientId, {
         name: editName.trim() || undefined,
+        slug: editSlug.trim(),
         contact_email: editEmail.trim() || null,
       });
       setClient(updated);
@@ -784,7 +690,6 @@ export default function ClientDetailPage() {
     { key: "config", label: "Config" },
     { key: "agents", label: "Agents" },
     { key: "phone-numbers", label: "Phone Numbers" },
-    { key: "drift", label: "Drift" },
   ];
 
   const lifecycleButtons = (() => {
@@ -839,14 +744,6 @@ export default function ClientDetailPage() {
         }}>
           <p style={{ margin: "0 0 8px", fontWeight: 600, color: "var(--green)" }}>✓ Client approved. Initial API key:</p>
           <pre className="key-reveal">{approveResult.api_key}</pre>
-          {approveResult.claim_url && (
-            <p style={{ margin: "10px 0 0", fontSize: 13 }}>
-              Claim link:{" "}
-              <a href={approveResult.claim_url} style={{ color: "var(--accent)" }}>
-                {approveResult.claim_url}
-              </a>
-            </p>
-          )}
           <button className="secondary" style={{ marginTop: 10 }} onClick={() => setApproveResult(null)}>Dismiss</button>
         </div>
       )}
@@ -888,11 +785,15 @@ export default function ClientDetailPage() {
                     <input value={editName} onChange={(e) => setEditName(e.target.value)} disabled={editBusy} />
                   </div>
                   <div>
+                    <label>Customer ID</label>
+                    <input value={editSlug} onChange={(e) => setEditSlug(e.target.value)} placeholder="Same as CLIENT_NAME in its Kalaam" disabled={editBusy} />
+                  </div>
+                  <div>
                     <label>Contact email</label>
                     <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} placeholder="— clear to remove —" disabled={editBusy} />
                   </div>
                   <div className="btn-row" style={{ marginTop: 12 }}>
-                    <button onClick={saveEdit} disabled={editBusy || !editName.trim()}>
+                    <button onClick={saveEdit} disabled={editBusy || !editName.trim() || !editSlug.trim()}>
                       {editBusy ? <><span className="spinner" />Saving…</> : "Save"}
                     </button>
                     <button className="secondary" onClick={() => setEditing(false)} disabled={editBusy}>Cancel</button>
@@ -903,6 +804,7 @@ export default function ClientDetailPage() {
                   <table>
                     <tbody>
                       <tr><td className="muted" style={{ width: 140 }}>ID</td><td><code style={{ fontSize: 12 }}>{client.id}</code></td></tr>
+                      <tr><td className="muted">Customer ID</td><td>{client.slug}</td></tr>
                       <tr><td className="muted">Status</td><td><StatusBadge status={client.status} /></td></tr>
                       <tr><td className="muted">Registered</td><td>{new Date(client.created_at).toLocaleString()}</td></tr>
                       <tr><td className="muted">Approved</td><td>{client.approved_at ? new Date(client.approved_at).toLocaleString() : "—"}</td></tr>
@@ -918,7 +820,6 @@ export default function ClientDetailPage() {
           {tab === "config" && <ConfigTab clientId={clientId} />}
           {tab === "agents" && <AgentsTab clientId={clientId} />}
           {tab === "phone-numbers" && <PhoneNumbersTab clientId={clientId} />}
-          {tab === "drift" && <DriftTab clientId={clientId} />}
         </>
       )}
 

@@ -3,16 +3,13 @@
 import { useEffect, useState, useCallback } from "react";
 import { api } from "@/lib/api";
 import { adminApi } from "@/lib/adminApi";
-import AgentSelect from "@/components/AgentSelect";
 import CallDetailDrawer from "@/components/CallDetailDrawer";
-import { getApiKey } from "@/lib/session";
 import type {
   AgentVariables,
   CallListItem,
   CallListResponse,
   ClientAgent,
   ClientSummary,
-  Execution,
   PhoneNumbersResponse,
   WorkflowOption,
 } from "@/lib/types";
@@ -168,7 +165,7 @@ function CallRecordsPanel({ clientId }: { clientId: string }) {
         </div>
       )}
 
-      {selectedId && <CallDetailDrawer mode="admin" clientId={clientId} callId={selectedId} onClose={() => setSelectedId(null)} />}
+      {selectedId && <CallDetailDrawer clientId={clientId} callId={selectedId} onClose={() => setSelectedId(null)} />}
     </div>
   );
 }
@@ -186,20 +183,9 @@ function toOffsetIso(local: string): string {
 }
 
 export default function CallsPage() {
-  const [isAdmin, setIsAdmin] = useState(false);
   const [clients, setClients] = useState<ClientSummary[]>([]);
   const [clientId, setClientId] = useState("");
   const [clientAgents, setClientAgents] = useState<ClientAgent[]>([]);
-
-  // isAdmin is only known after mount; until then no fetch may assume a mode,
-  // or the tenant branch fires for an operator and 401s before correcting.
-  const [modeReady, setModeReady] = useState(false);
-
-  useEffect(() => {
-    const key = getApiKey() ?? process.env.NEXT_PUBLIC_TURING_API_KEY ?? "";
-    setIsAdmin(!key);
-    setModeReady(true);
-  }, []);
 
   useEffect(() => {
     adminApi.listClients().then((list) => {
@@ -229,12 +215,11 @@ export default function CallsPage() {
   const [workflowsError, setWorkflowsError] = useState<string | null>(null);
   const [workflowCode, setWorkflowCode] = useState("");
   useEffect(() => {
-    if (!modeReady) return;
     api
       .workflows()
       .then(setWorkflows)
       .catch((e) => setWorkflowsError(e instanceof Error ? e.message : String(e)));
-  }, [modeReady]);
+  }, []);
 
   const [vars, setVars] = useState<AgentVariables | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
@@ -245,27 +230,9 @@ export default function CallsPage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
 
-  const [trackId, setTrackId] = useState("");
-  const [execution, setExecution] = useState<Execution | null>(null);
-  const [trackError, setTrackError] = useState<string | null>(null);
-  const [tracking, setTracking] = useState(false);
-
-  // Operator sessions hold no tenant API key, so the tenant /v1/phone-numbers
-  // route 401s for them — admins must read the client's numbers through the
-  // admin proxy instead, and re-read whenever the selected client changes.
   useEffect(() => {
     setNumbers(null);
     setNumbersError(null);
-    if (!modeReady) return;
-
-    if (!isAdmin) {
-      api
-        .phoneNumbers()
-        .then(setNumbers)
-        .catch((e) => setNumbersError(e instanceof Error ? e.message : String(e)));
-      return;
-    }
-
     if (!clientId) return;
     Promise.all([
       adminApi.getClientPhoneNumbers(clientId),
@@ -278,7 +245,7 @@ export default function CallsPage() {
         }),
       )
       .catch((e) => setNumbersError(e instanceof Error ? e.message : String(e)));
-  }, [modeReady, isAdmin, clientId]);
+  }, [clientId]);
 
   useEffect(() => {
     setVars(null);
@@ -286,14 +253,12 @@ export default function CallsPage() {
     setVarsError(null);
     if (!agentId) return;
     setVarsLoading(true);
-    const req = isAdmin
-      ? adminApi.getAgentVariables(agentId)
-      : api.agentVariables(agentId);
-    req
+    adminApi
+      .getAgentVariables(agentId)
       .then((v) => setVars(v))
       .catch((e) => setVarsError(e instanceof Error ? e.message : String(e)))
       .finally(() => setVarsLoading(false));
-  }, [agentId, isAdmin]);
+  }, [agentId]);
 
   const missingRequired = vars
     ? vars.required.filter((k) => !(varValues[k] ?? "").trim())
@@ -324,14 +289,8 @@ export default function CallsPage() {
         ...(scheduledAt ? { scheduled_at: toOffsetIso(scheduledAt) } : {}),
         ...(workflowCode ? { workflow_code: workflowCode } : {}),
       };
-      // Operator sessions hold no tenant API key — they place calls for the
-      // selected client through the admin proxy instead.
-      const res =
-        isAdmin && clientId
-          ? await adminApi.makeClientCall(clientId, payload)
-          : await api.makeCall(payload);
+      const res = await adminApi.makeClientCall(clientId, payload);
       setResult(res as Record<string, unknown>);
-      if (res.execution_id) setTrackId(res.execution_id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -339,33 +298,10 @@ export default function CallsPage() {
     }
   }
 
-  async function track() {
-    setTrackError(null);
-    setExecution(null);
-    setTracking(true);
-    try {
-      setExecution(await api.getCall(trackId.trim()));
-    } catch (e) {
-      setTrackError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTracking(false);
-    }
-  }
-
-  async function stop() {
-    setTrackError(null);
-    try {
-      await api.stopCall(trackId.trim());
-      await track();
-    } catch (e) {
-      setTrackError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   return (
     <div className="page-enter">
       <h1>Calls</h1>
-      <p className="subtitle">Trigger a single outbound call, track it, or browse call records.</p>
+      <p className="subtitle">Trigger a single outbound call or browse call records.</p>
 
       <div style={{ marginBottom: 20 }}>
         <label>Client</label>
@@ -382,21 +318,17 @@ export default function CallsPage() {
         {error && <div className="error-box">{error}</div>}
 
         <div className="row">
-          {isAdmin ? (
-            <div>
-              <label>Agent</label>
-              <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={!clientId}>
-                <option value="">{clientId ? "Select an agent…" : "Select a client first"}</option>
-                {clientAgents.map((a) => (
-                  <option key={a.voice_agent_id} value={a.voice_agent_id}>
-                    {a.display_name || a.agent_name || a.voice_agent_id}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <AgentSelect value={agentId} onChange={setAgentId} />
-          )}
+          <div>
+            <label>Agent</label>
+            <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={!clientId}>
+              <option value="">{clientId ? "Select an agent…" : "Select a client first"}</option>
+              {clientAgents.map((a) => (
+                <option key={a.voice_agent_id} value={a.voice_agent_id}>
+                  {a.display_name || a.agent_name || a.voice_agent_id}
+                </option>
+              ))}
+            </select>
+          </div>
           <div>
             <label>Recipient phone number</label>
             <input
@@ -505,7 +437,7 @@ export default function CallsPage() {
 
         <button
           onClick={submit}
-          disabled={submitting || !agentId || !recipient || missingRequired.length > 0}
+          disabled={submitting || !clientId || !agentId || !recipient || missingRequired.length > 0}
         >
           {submitting ? (
             <><span className="spinner" />Placing…</>
@@ -520,44 +452,6 @@ export default function CallsPage() {
       </div>
 
       {clientId && <CallRecordsPanel clientId={clientId} />}
-
-      <div className="card">
-        <h2>Track a call</h2>
-        {trackError && <div className="error-box">{trackError}</div>}
-        <label>Execution ID</label>
-        <input
-          value={trackId}
-          onChange={(e) => setTrackId(e.target.value)}
-          placeholder="execution_id from a placed call"
-        />
-        <div className="btn-row">
-          <button onClick={track} disabled={tracking || !trackId}>
-            {tracking ? <><span className="spinner" />Fetching…</> : "Fetch status"}
-          </button>
-          <button className="danger" onClick={stop} disabled={!trackId}>
-            Stop call
-          </button>
-        </div>
-
-        {execution && (
-          <div style={{ marginTop: 16, animation: "page-in 0.3s var(--ease-glass)" }}>
-            <p style={{ marginTop: 0 }}>
-              Status:{" "}
-              <span className={`badge ${execution.status === "completed" ? "ok" : execution.status === "failed" ? "err" : "warn"}`}>
-                {execution.status}
-              </span>
-            </p>
-            {execution.transcript && (
-              <>
-                <label>Transcript</label>
-                <pre>{execution.transcript}</pre>
-              </>
-            )}
-            <label style={{ marginTop: 12 }}>Full execution</label>
-            <pre>{JSON.stringify(execution, null, 2)}</pre>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

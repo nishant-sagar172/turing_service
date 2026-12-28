@@ -35,6 +35,7 @@ class TenantContext:
     """Identity of the authenticated caller, attached to ``request.state.tenant``."""
 
     client_id: uuid.UUID
+    slug: str  # the customer ID, Kalaam's CLIENT_NAME
     name: str
     status: str
 
@@ -125,7 +126,10 @@ async def resolve_api_key(session: AsyncSession, raw_key: str) -> TenantContext 
         if client.status != "active":
             raise ClientInactiveError(client.status)
         tenant = TenantContext(
-            client_id=client.id, name=client.name, status=client.status
+            client_id=client.id,
+            slug=client.slug,
+            name=client.name,
+            status=client.status,
         )
         api_key_row.last_used_at = datetime.now(timezone.utc)
         await session.commit()

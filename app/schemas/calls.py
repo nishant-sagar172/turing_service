@@ -123,12 +123,6 @@ class MakeCallResponse(BaseModel):
     )
 
 
-class StopCallResponse(BaseModel):
-    message: str | None = None
-    status: str | None = None
-    execution_id: str | None = None
-
-
 class ExecutionResponse(BaseModel):
     """Call execution details from Bolna. Extra fields are preserved."""
 

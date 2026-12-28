@@ -5,6 +5,7 @@
 
 import { timingSafeEqual, createHash } from "node:crypto";
 import { cookies } from "next/headers";
+import { clearAttempts, isBlocked, recordWrong } from "../../../lib/loginAttempts";
 import { createSessionCookie, OPERATOR_COOKIE } from "../../../lib/operatorSession";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,9 @@ export async function POST(req: Request) {
     );
   }
 
+  // nginx sets this to the real sender; a sender cannot choose it.
+  const address = req.headers.get("x-real-ip") ?? "unknown";
+
   let body: { password?: unknown } = {};
   try {
     body = await req.json();
@@ -36,14 +40,23 @@ export async function POST(req: Request) {
     // fall through to validation below
   }
 
+  if (isBlocked(address)) {
+    return new Response(
+      JSON.stringify({ detail: "Too many wrong passwords. Try again in 15 minutes." }),
+      { status: 429, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
   const submitted = typeof body.password === "string" ? body.password : "";
   if (!submitted || !timingSafeStringEqual(submitted, password)) {
+    recordWrong(address);
     return new Response(JSON.stringify({ detail: "Incorrect password" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
     });
   }
 
+  clearAttempts(address);
   cookies().set(OPERATOR_COOKIE, createSessionCookie(COOKIE_MAX_AGE_SECONDS * 1000), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

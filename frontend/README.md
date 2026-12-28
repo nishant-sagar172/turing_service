@@ -1,61 +1,37 @@
-# turing frontend (dev console)
+# Turing console
 
-A Next.js (App Router + TypeScript) development console for `turing_service`.
-It exercises the backend's Bolna endpoints: dashboard/status, single calls,
-batches, and phone-number (caller-ID) selection.
-
-> For development only. Other services integrate with the backend directly.
-
-## How it talks to the backend
-
-All browser requests hit `/api/*`, which Next.js **rewrites** to the backend
-(`next.config.mjs`). No CORS setup needed. Point it at the backend with:
-
-```bash
-cp .env.local.example .env.local   # then set TURING_API_URL
-```
-
-Default: `http://localhost:8005`.
-
-## Operator console login
-
-The operator console (`(operator)` routes) sits behind a shared-password
-login, separate from the tenant portal's API-key sign-in. Set in `.env.local`:
-
-```bash
-OPERATOR_PASSWORD=some-strong-shared-password
-OPERATOR_SESSION_SECRET=a-long-random-string   # signs the session cookie (HMAC-SHA256)
-```
-
-`POST /api/login` with `{ "password": "..." }` sets a signed `turing_operator`
-cookie; `DELETE /api/login` clears it. `middleware.ts` redirects unauthenticated
-requests for operator pages to `/login`. The real authorization check lives in
-`/proxy/admin/[...path]/route.ts` (via `lib/operatorSession.ts`), which verifies
-the cookie's HMAC before it will forward `X-Admin-Key` to the backend — the
-middleware check is edge-runtime and format-only, not the security boundary.
-
-If either env var is unset, `/api/login` returns 503 and the operator console
-is effectively disabled (matching how `TURING_ADMIN_KEY` unset returns 404 from
-the admin proxy).
+The Next.js console our own team uses to manage clients, agents, phone numbers, campaigns and calls.
 
 ## Run
 
 ```bash
 npm install
-npm run dev            # http://localhost:3000
+cp .env.local.example .env.local   # then fill in the values below
+npm run dev                        # http://localhost:3001
 ```
 
-Run the backend too (from the repo root):
+The backend must be running too (see the main README).
 
-```bash
-uvicorn app.main:app --reload --port 8005
-```
+| Variable | Purpose |
+|---|---|
+| `TURING_API_URL` | Backend address, `http://localhost:8005` by default |
+| `TURING_ADMIN_KEY` | The backend's `ADMIN_API_KEY`. Unset turns the console's data off (404) |
+| `OPERATOR_PASSWORD` | Shared console password. Unset turns sign-in off (503) |
+| `OPERATOR_SESSION_SECRET` | Long random string that signs the session cookie. Unset turns sign-in off (503) |
+
+## Sign-in
+
+`/api/login` sets a signed cookie for 12 hours. After 5 wrong passwords from one address, sign-in from it is
+refused for 15 minutes. `middleware.ts` only redirects to `/login`; the real check is in
+`app/proxy/admin/[...path]/route.ts`, which verifies the cookie before adding the admin key.
 
 ## Pages
 
-| Route | What it does |
+| Route | Purpose |
 |---|---|
-| `/` | Service health + Bolna connectivity |
-| `/calls` | Make a call (caller-ID dropdown, dynamic vars, schedule), track, stop |
-| `/batches` | Create batch from JSON recipients, schedule, list, executions, stop/delete |
-| `/phone-numbers` | Available caller IDs + configured default |
+| `/` | Service and Bolna status |
+| `/clients`, `/clients/[id]` | Approve clients; set their keys, settings, agents and numbers |
+| `/agents`, `/phone-numbers` | What Bolna has, with a sync button |
+| `/calls` | Call records and single test calls |
+| `/batches`, `/batches/[id]` | Campaigns and their calls |
+| `/analytics` | Call and outcome figures |

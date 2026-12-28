@@ -1,11 +1,4 @@
-"""Places a single outbound call and records it.
-
-Shared by the tenant route (``POST /v1/calls``, authenticated by X-API-Key) and
-the operator route (``POST /v1/admin/clients/{client_id}/calls``, authenticated
-by X-Admin-Key). Both need identical behaviour — agent gating, variable
-validation, caller-ID resolution, and the ``calls`` row — so the orchestration
-lives here rather than being duplicated per router.
-"""
+"""Places a single outbound call and records it (operator console test calls)."""
 
 from __future__ import annotations
 
@@ -48,7 +41,6 @@ async def place_call(
         contract = await resolve_variables(
             voice_engine,
             body.agent_id,
-            settings,
             session=session,
             client_id=client_id,
         )

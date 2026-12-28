@@ -32,6 +32,18 @@ class Settings(BaseSettings):
     )
     voice_engine_base_url: str = Field(default="https://api.bolna.ai")
     voice_engine_timeout_seconds: float = Field(default=30.0)
+    voice_engine_max_attempts: int = Field(
+        default=3, ge=1, description="Tries of a read the voice engine did not answer."
+    )
+    voice_engine_retry_delay_seconds: float = Field(
+        default=0.5, description="Wait before the second try; doubles after each."
+    )
+    voice_engine_page_size: int = Field(
+        default=1000, ge=1, le=1000, description="Calls read per page of a batch."
+    )
+    voice_engine_max_pages: int = Field(
+        default=100, ge=1, description="Pages read of one batch."
+    )
     voice_default_from_number: str | None = Field(
         default=None,
         description="Default caller-ID (E.164) used for calls/batches when the "
@@ -63,13 +75,6 @@ class Settings(BaseSettings):
         "(Bolna publishes 13.203.39.153). Empty disables the check (dev).",
     )
 
-    agent_variables_file: str = Field(
-        default="agent_variables.json",
-        description="Path to an optional JSON file marking, per agent_id, which "
-        "prompt variables are optional (all others are required). File may be "
-        "absent; then every prompt variable is required. Superseded per-client "
-        "by client_agent_config.variable_overrides once set.",
-    )
     validate_agent_variables: bool = Field(
         default=True,
         description="When true, calls/batches are rejected (422) if a variable "
@@ -98,49 +103,29 @@ class Settings(BaseSettings):
         description="TTL for the in-memory API-key -> tenant cache. Revocation "
         "/ suspension take effect within this window.",
     )
-    register_rate_limit_per_hour: int = Field(
+    client_concurrency: int = Field(
         default=10,
-        description="Max POST /v1/register calls accepted per source IP per "
-        "hour. Set to <= 0 to disable rate limiting (dev only).",
+        ge=1,
+        description="Clients whose unsent results are retried at the same time.",
     )
-
-    redis_url: str | None = Field(
-        default=None,
-        description="Redis connection URL (redis://:password@host:port/db). "
-        "When unset, claim links are disabled and rate limiting falls back to "
-        "the in-process rolling-window counter.",
+    open_calls_per_pass: int = Field(
+        default=200,
+        ge=1,
+        description="Open single calls polled from the voice engine in one pass.",
     )
-    claim_link_ttl_hours: float = Field(
-        default=24.0,
-        gt=0,
-        description="Lifetime of a one-time claim link in hours. The link is "
-        "burned on first POST; TTL is a hard expiry backstop.",
+    calls_per_statement: int = Field(
+        default=500,
+        ge=1,
+        description="Calls saved in one database statement.",
     )
-    console_public_url: str | None = Field(
-        default=None,
-        description="Publicly reachable base URL of the Next.js console "
-        "(e.g. http://localhost:3000 in dev). Used to build claim link URLs. "
-        "When unset, claim_url is omitted from approve responses.",
-    )
-
-    # ── LLM analysis layer ────────────────────────────────────────────────────
-    llm_provider: str = Field(
-        default="openai",
-        description="Default LLM provider for call analysis: 'openai' or 'anthropic'. "
-        "Overrideable per client via client_config.analysis_llm_provider.",
-    )
-    llm_model: str | None = Field(
-        default=None,
-        description="Default model slug. Falls back to gpt-5.6-luna (openai) or "
-        "claude-haiku-4-5-20251001 (anthropic) when unset.",
-    )
+    # ── LLM analysis layer (the provider and model are per client) ─────────────
     anthropic_api_key: str | None = Field(
         default=None,
-        description="Anthropic API key used for call analysis when llm_provider='anthropic'.",
+        description="Anthropic API key for clients whose calls Anthropic analyses.",
     )
     openai_api_key: str | None = Field(
         default=None,
-        description="OpenAI API key used for call analysis when llm_provider='openai'.",
+        description="OpenAI API key for clients whose calls OpenAI analyses.",
     )
     encryption_key: str | None = Field(
         default=None,
@@ -148,14 +133,6 @@ class Settings(BaseSettings):
         'stored in client_config. Generate with: python -c "from cryptography.fernet import '
         'Fernet; print(Fernet.generate_key().decode())"',
     )
-
-    @property
-    def is_production(self) -> bool:
-        return self.environment.lower() in {"prod", "production"}
-
-    @property
-    def claim_links_enabled(self) -> bool:
-        return bool(self.redis_url and self.console_public_url)
 
     @property
     def voice_webhook_ip_set(self) -> frozenset[str]:

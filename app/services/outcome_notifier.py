@@ -29,7 +29,11 @@ logger = logging.getLogger("turing.notifier")
 
 
 def build_outcome(
-    call: Call, voice_batch_id: str | None, analysis: CallAnalysis | None = None
+    call: Call,
+    voice_batch_id: str | None,
+    analysis: CallAnalysis | None = None,
+    *,
+    customer_id: str,
 ) -> dict[str, Any]:
     """The full call outcome forwarded to a client's webhook.
 
@@ -68,7 +72,11 @@ def build_outcome(
         if analysis
         else None
     )
+    center_id = call.batch.center_id if call.batch else None
     return {
+        "customer_id": customer_id,
+        "center_id": str(center_id) if center_id else None,
+        "patient_id": str(call.patient_id) if call.patient_id else None,
         "turing_call_id": str(call.id),
         "turing_batch_id": voice_batch_id,
         "voice_call_id": call.voice_call_id,
@@ -90,10 +98,12 @@ def build_outcome(
     }
 
 
-def build_batch_event(batch: Batch) -> dict[str, Any]:
+def build_batch_event(batch: Batch, *, customer_id: str) -> dict[str, Any]:
     """Batch lifecycle change forwarded to a client's webhook (no call id)."""
     return {
         "event": "batch.status",
+        "customer_id": customer_id,
+        "center_id": str(batch.center_id) if batch.center_id else None,
         "turing_batch_id": batch.voice_batch_id,
         "status": batch.status,
         "valid_contacts": batch.valid_count,
@@ -118,6 +128,7 @@ async def forward_outcome(
     *,
     webhook_url: str | None,
     webhook_secret: str | None,
+    timeout_seconds: float,
 ) -> bool:
     """POST the lean outcome to the client's configured webhook_url."""
     if not webhook_url:
@@ -130,7 +141,7 @@ async def forward_outcome(
         headers["X-Webhook-Signature"] = sign_body(body, webhook_secret)
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
             response = await client.post(webhook_url, content=body, headers=headers)
         if response.is_error:
             logger.warning(

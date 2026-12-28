@@ -18,7 +18,6 @@ import type {
   CallDetail,
   CallListResponse,
   CallAnalysisResult,
-  DriftEvent,
   KeySummary,
   MakeCallRequest,
   MakeCallResponse,
@@ -46,15 +45,15 @@ function req<T>(path: string, opts: { method?: string; body?: string } = {}): Pr
 
 export const adminApi = {
   // Clients
-  createClient: (name: string, contactEmail?: string, status?: string) =>
+  createClient: (name: string, slug: string, contactEmail?: string, status?: string) =>
     req<ClientSummary>("/clients", {
       method: "POST",
-      body: JSON.stringify({ name, contact_email: contactEmail ?? null, status: status ?? "pending" }),
+      body: JSON.stringify({ name, slug, contact_email: contactEmail ?? null, status: status ?? "pending" }),
     }),
   listClients: (status?: string) =>
     req<ClientSummary[]>(`/clients${status ? `?status=${status}` : ""}`),
   getClient: (id: string) => req<ClientSummary>(`/clients/${id}`),
-  updateClient: (id: string, data: { name?: string; contact_email?: string | null }) =>
+  updateClient: (id: string, data: { name?: string; slug?: string; contact_email?: string | null }) =>
     req<ClientSummary>(`/clients/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -109,11 +108,6 @@ export const adminApi = {
     }),
 
   // Drift
-  getDrift: (clientId: string) => req<DriftEvent[]>(`/clients/${clientId}/drift`),
-  acknowledgeDrift: (clientId: string, eventId: string) =>
-    req<void>(`/clients/${clientId}/drift/${eventId}/acknowledge`, { method: "POST" }),
-
-  // Sync
   syncAgents: () => req<SyncResult>("/agents/sync", { method: "POST" }),
   voiceEngineStatus: () => req<VoiceEngineStatus>("/voice-engine/status"),
 

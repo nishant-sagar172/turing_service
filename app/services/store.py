@@ -19,15 +19,23 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, null, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, joinedload
 
-from app.core.call_status import CONNECTED_STATUSES as _SUCCESS_STATUSES
-from app.core.call_status import TERMINAL_STATUSES
 from app.db.models import Batch, Call
+from app.schemas.ids import PATIENT_ID_FIELD, parse_id
 
 logger = logging.getLogger("turing.store")
+
+# What a list of calls shows; it never includes the transcript.
+CALL_LIST_OPTIONS = (
+    defer(Call.transcript),
+    defer(Call.extracted_data),
+    joinedload(Call.analysis),
+    joinedload(Call.batch).load_only(Batch.from_number),
+)
 
 
 def _telephony(payload: dict[str, Any]) -> dict[str, Any]:
@@ -50,10 +58,12 @@ def _recipient_field(payload: dict[str, Any], key: str) -> str | None:
     ctx = payload.get("context_details")
     if isinstance(ctx, dict):
         ctx_d = cast(dict[str, Any], ctx)
-        recipient = ctx_d.get("recipient_data")
-        if isinstance(recipient, dict):
-            value = cast(dict[str, Any], recipient).get(key)
-            return str(value) if value is not None else None
+        for container in ("recipient_data", "user_data"):
+            recipient = ctx_d.get(container)
+            if isinstance(recipient, dict):
+                value = cast(dict[str, Any], recipient).get(key)
+                if value is not None:
+                    return str(value)
     return None
 
 
@@ -63,6 +73,10 @@ def extract_patient_ref(payload: dict[str, Any]) -> str | None:
 
 def extract_client_ref(payload: dict[str, Any]) -> str | None:
     return _recipient_field(payload, "client_ref")
+
+
+def extract_patient_id(payload: dict[str, Any]) -> uuid.UUID | None:
+    return parse_id(_recipient_field(payload, PATIENT_ID_FIELD))
 
 
 def extract_voice_batch_id(payload: dict[str, Any]) -> str | None:
@@ -100,6 +114,18 @@ def _coerce_cost(payload: dict[str, Any]) -> float | None:
     return float(raw) / 100
 
 
+def _coerce_timestamp(raw: Any) -> datetime | None:
+    """Parse an upstream ISO timestamp; a value without an offset is taken as UTC."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        logger.warning("ignoring unparseable execution timestamp %r", raw)
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def _call_fields_from_execution(payload: dict[str, Any]) -> dict[str, Any]:
     tel = _telephony(payload)
     batch_run = payload.get("batch_run_details")
@@ -114,13 +140,10 @@ def _call_fields_from_execution(payload: dict[str, Any]) -> dict[str, Any]:
         "recording_url": tel.get("recording_url"),
         "extracted_data": payload.get("extracted_data"),
         "cost": cost,
-        # Dual-write integer minor units (B-10). `cost` stays authoritative
-        # until analytics readers migrate off the float column.
-        "cost_cents": None if cost is None else round(cost * 100),
         "duration": payload.get("conversation_duration") or tel.get("duration"),
         "hangup_reason": tel.get("hangup_reason") or tel.get("hangup_by"),
         "retry_count": retry_count,
-        "raw_payload": payload,
+        "voice_created_at": _coerce_timestamp(payload.get("created_at")),
     }
 
 
@@ -170,10 +193,9 @@ async def record_batch(
     session: AsyncSession,
     *,
     client_id: uuid.UUID,
+    center_id: uuid.UUID,
     agent_id: str,
     from_number: str | None,
-    retry_config: dict[str, Any] | None,
-    recipients: list[dict[str, Any]] | None,
     total_count: int,
     voice_batch_id: str | None,
     status: str | None,
@@ -181,10 +203,9 @@ async def record_batch(
 ) -> Batch:
     batch = Batch(
         client_id=client_id,
+        center_id=center_id,
         agent_id=agent_id,
         from_number=from_number,
-        retry_config=retry_config,
-        recipients_snapshot=recipients,
         total_count=total_count,
         voice_batch_id=voice_batch_id,
         status=status or "created",
@@ -246,6 +267,7 @@ async def upsert_call_from_execution(
     payload: dict[str, Any],
     *,
     client_id: uuid.UUID | None = None,
+    existing: Call | None = None,
 ) -> Call | None:
     """Create/update a Call row from a voice-engine execution payload.
 
@@ -254,13 +276,14 @@ async def upsert_call_from_execution(
     where the batch is already tenant-verified) or resolved from the owning
     batch (inbound webhook, which knows no tenant in advance). If neither is
     available, the execution cannot be attributed to a tenant and is dropped.
+    ``existing`` is the call's row when the caller has already looked it up.
     """
     execution_id = payload.get("id") or payload.get("execution_id")
     if not execution_id:
         return None
     execution_id = str(execution_id)
 
-    call = await get_call_by_voice_id_global(session, execution_id)
+    call = existing or await get_call_by_voice_id_global(session, execution_id)
     if call is None:
         resolved_client_id = client_id
         batch = None
@@ -291,6 +314,7 @@ async def upsert_call_from_execution(
                     payload.get("agent_id") or (batch.agent_id if batch else "")
                 ),
                 contact_number=extract_contact_number(payload),
+                patient_id=extract_patient_id(payload),
                 patient_ref=extract_patient_ref(payload),
                 client_ref=extract_client_ref(payload),
             )
@@ -310,6 +334,8 @@ async def upsert_call_from_execution(
             setattr(call, field, value)
     if call.contact_number is None:
         call.contact_number = extract_contact_number(payload)
+    if call.patient_id is None:
+        call.patient_id = extract_patient_id(payload)
     if call.patient_ref is None:
         call.patient_ref = extract_patient_ref(payload)
     if call.client_ref is None:
@@ -319,44 +345,49 @@ async def upsert_call_from_execution(
     return call
 
 
-async def batch_metrics(session: AsyncSession, batch: Batch) -> dict[str, Any]:
-    rows = await session.execute(
-        select(
-            Call.status,
-            func.count(),
-            func.coalesce(func.sum(Call.cost), 0.0),
-            func.coalesce(func.sum(Call.duration), 0.0),
-            func.count(Call.duration),
-        )
-        .where(Call.batch_id == batch.id)
-        .group_by(Call.status)
-    )
-    by_status: dict[str, int] = {}
-    total_cost = 0.0
-    total_duration = 0.0
-    duration_count = 0
-    tracked = 0
-    for status, count, cost_sum, dur_sum, dur_count in rows:
-        by_status[status] = count
-        total_cost += float(cost_sum or 0)
-        total_duration += float(dur_sum or 0)
-        duration_count += int(dur_count or 0)
-        tracked += count
+async def upsert_batch_calls(
+    session: AsyncSession, batch: Batch, executions: list[dict[str, Any]]
+) -> None:
+    """Create/update a batch's calls in one statement; unchanged rows aren't written."""
+    rows: dict[str, dict[str, Any]] = {}
+    for execution in executions:
+        voice_call_id = str(execution.get("id") or execution.get("execution_id"))
+        fields = _call_fields_from_execution(execution)
+        if fields["extracted_data"] is None:
+            fields["extracted_data"] = null()  # None would be stored as JSON null
+        rows[voice_call_id] = {
+            "id": uuid.uuid4(),
+            "client_id": batch.client_id,
+            "batch_id": batch.id,
+            "voice_call_id": voice_call_id,
+            "agent_id": str(execution.get("agent_id") or batch.agent_id),
+            "contact_number": extract_contact_number(execution),
+            "patient_id": extract_patient_id(execution),
+            "patient_ref": extract_patient_ref(execution),
+            "client_ref": extract_client_ref(execution),
+            **fields,
+        }
+    if not rows:
+        return
 
-    completed = sum(by_status.get(s, 0) for s in _SUCCESS_STATUSES)
-    terminal = sum(by_status.get(s, 0) for s in TERMINAL_STATUSES)
-    return {
-        "batch_id": str(batch.id),
-        "voice_batch_id": batch.voice_batch_id,
-        "status": batch.status,
-        "total_recipients": batch.total_count,
-        "calls_tracked": tracked,
-        "by_status": by_status,
-        "completed": completed,
-        "terminal": terminal,
-        "success_rate": round(completed / terminal, 4) if terminal else None,
-        "total_cost": round(total_cost, 4),
-        "avg_duration_seconds": round(total_duration / duration_count, 2)
-        if duration_count
-        else None,
-    }
+    insert = pg_insert(Call).values(list(rows.values()))
+    # A missing value never clears one saved earlier; who was called never changes.
+    first_wins = {"contact_number", "patient_id", "patient_ref", "client_ref"}
+    keep = {"id", "client_id", "batch_id", "voice_call_id", "agent_id"}
+    new_values: dict[str, Any] = {}
+    for name in next(iter(rows.values())).keys() - keep:
+        saved, incoming = getattr(Call, name), insert.excluded[name]
+        pair = (saved, incoming) if name in first_wins else (incoming, saved)
+        new_values[name] = func.coalesce(*pair)
+    await session.execute(
+        insert.on_conflict_do_update(
+            constraint="uq_call_client_voice_id",
+            set_={**new_values, "updated_at": func.now()},
+            where=or_(
+                *(
+                    getattr(Call, name).is_distinct_from(value)
+                    for name, value in new_values.items()
+                )
+            ),
+        )
+    )

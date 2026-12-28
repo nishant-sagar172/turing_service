@@ -14,25 +14,30 @@ from __future__ import annotations
 
 import json
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
 
-from app.core.call_status import normalize_batch_status
-from app.core.variables import load_variable_overrides
+import pytest
+
+from app.core.call_status import (
+    BATCH_TERMINAL_STATUSES,
+    CONNECTED_STATUSES,
+    TERMINAL_STATUSES,
+    normalize_batch_status,
+)
 from app.db.models import CallAnalysis
 from app.routers.calls import _analysis_result
 from app.schemas.calls import MakeCallRequest
-from app.routers.webhooks import BATCH_TERMINAL_STATUSES
 from app.services import store
-from app.services.analytics import CONNECTED, NOT_CONNECTED, TERMINAL
 
 # ---------------------------------------------------------------------------
-# app/services/store.py — call-level terminal/success status sets
+# app/core/call_status.py — call-level terminal/success status sets
 # ---------------------------------------------------------------------------
 
 
 def test_success_statuses_is_exactly_completed() -> None:
-    assert store._SUCCESS_STATUSES == {"completed"}
+    assert CONNECTED_STATUSES == {"completed"}
 
 
 def test_terminal_statuses_is_exactly_the_nine_known_values() -> None:
@@ -47,47 +52,14 @@ def test_terminal_statuses_is_exactly_the_nine_known_values() -> None:
         "error",
         "balance-low",
     }
-    assert store.TERMINAL_STATUSES == expected
-    assert len(store.TERMINAL_STATUSES) == 9
+    assert TERMINAL_STATUSES == expected
+    assert len(TERMINAL_STATUSES) == 9
     for status in expected:
-        assert status in store.TERMINAL_STATUSES
+        assert status in TERMINAL_STATUSES
 
 
 # ---------------------------------------------------------------------------
-# app/services/analytics.py — CONNECTED / NOT_CONNECTED / TERMINAL
-# ---------------------------------------------------------------------------
-
-
-def test_connected_is_exactly_completed() -> None:
-    assert CONNECTED == frozenset({"completed"})
-
-
-def test_not_connected_is_exactly_the_eight_known_values() -> None:
-    expected = frozenset(
-        {
-            "no-answer",
-            "busy",
-            "failed",
-            "canceled",
-            "cancelled",
-            "stopped",
-            "error",
-            "balance-low",
-        }
-    )
-    assert NOT_CONNECTED == expected
-
-
-def test_terminal_equals_connected_union_not_connected() -> None:
-    assert TERMINAL == CONNECTED | NOT_CONNECTED
-
-
-def test_analytics_terminal_matches_store_terminal_statuses() -> None:
-    assert TERMINAL == store.TERMINAL_STATUSES
-
-
-# ---------------------------------------------------------------------------
-# app/routers/webhooks.py — batch-level terminal statuses (a THIRD, distinct
+# app/core/call_status.py — batch-level terminal statuses (a THIRD, distinct
 # set from the call-level ones above)
 # ---------------------------------------------------------------------------
 
@@ -95,38 +67,6 @@ def test_analytics_terminal_matches_store_terminal_statuses() -> None:
 def test_batch_terminal_statuses_is_exactly_the_five_known_values() -> None:
     expected = frozenset({"completed", "stopped", "failed", "cancelled", "canceled"})
     assert BATCH_TERMINAL_STATUSES == expected
-
-
-# ---------------------------------------------------------------------------
-# app/core/variables.py — load_variable_overrides
-# ---------------------------------------------------------------------------
-
-
-def test_load_variable_overrides_missing_path_returns_empty_dict() -> None:
-    load_variable_overrides.cache_clear()
-    assert load_variable_overrides("Z:/does/not/exist/overrides.json") == {}
-
-
-def test_load_variable_overrides_parses_real_file(tmp_path: Path) -> None:
-    load_variable_overrides.cache_clear()
-    path = tmp_path / "overrides.json"
-    path.write_text(
-        json.dumps({"agent-1": {"optional": ["nickname"]}}), encoding="utf-8"
-    )
-
-    result = load_variable_overrides(str(path))
-
-    assert result == {"agent-1": {"optional": ["nickname"]}}
-
-
-def test_load_variable_overrides_malformed_json_returns_empty_dict(
-    tmp_path: Path,
-) -> None:
-    load_variable_overrides.cache_clear()
-    path = tmp_path / "broken.json"
-    path.write_text("{not valid json", encoding="utf-8")
-
-    assert load_variable_overrides(str(path)) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -148,6 +88,7 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         "total_cost": 250,
         "conversation_duration": 42,
         "batch_run_details": {"retry_count": 2, "batch_id": "b1"},
+        "created_at": "2024-01-23T01:14:37Z",
     }
 
     fields = store._call_fields_from_execution(payload)
@@ -161,12 +102,26 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         # B-10 deliberately added this field: integer minor units are dual-written
         # alongside the legacy float so analytics can migrate off binary-float
         # money. `cost` is unchanged, so no API response shape changed.
-        "cost_cents": 250,
         "duration": 42,
         "hangup_reason": "user_hangup",
         "retry_count": 2,
-        "raw_payload": payload,
+        "voice_created_at": datetime(2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc),
     }
+
+
+@pytest.mark.parametrize("raw", [None, "", "not a date", 1705972477])
+def test_unusable_execution_timestamp_is_ignored(raw: object) -> None:
+    assert (
+        store._call_fields_from_execution({"created_at": raw})["voice_created_at"]
+        is None
+    )
+
+
+def test_execution_timestamp_without_offset_is_utc() -> None:
+    fields = store._call_fields_from_execution({"created_at": "2024-01-23T01:14:37"})
+    assert fields["voice_created_at"] == datetime(
+        2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,14 +1,6 @@
-"""Client self-serve portal endpoints (/v1/me/*).
-
-All routes require X-API-Key (enforced by AuthMiddleware) and operate on the
-authenticated tenant's own data only.  Clients cannot cross-read or modify
-another tenant's records — ``client_id`` is always sourced from
-``get_current_tenant()``, never from a path parameter.
-"""
+"""The calling client's own record (/v1/me)."""
 
 from __future__ import annotations
-
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,12 +9,6 @@ from app.auth import TenantContext
 from app.db.models import Client
 from app.db.session import get_session
 from app.dependencies import get_current_tenant
-from app.schemas.admin import (
-    ClientConfigResponse,
-    IssueKeyRequest,
-    IssueKeyResponse,
-    KeySummary,
-)
 from app.schemas.me import MeResponse
 from app.services import tenants
 
@@ -53,76 +39,3 @@ async def get_me(
         approved_at=client.approved_at,
         active_key_count=active_count,
     )
-
-
-@router.get("/config", response_model=ClientConfigResponse)
-async def get_my_config(
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> ClientConfigResponse:
-    config = await tenants.get_config(session, tenant.client_id)
-    if config is None:
-        return ClientConfigResponse(
-            default_from_number=None,
-            webhook_url=None,
-            webhook_secret_set=False,
-            visible_fields=None,
-            settings=None,
-            analysis_llm_provider=None,
-            analysis_llm_model=None,
-            analysis_prompt_hint=None,
-            analysis_llm_api_key_set=False,
-            default_workflow_code=None,
-        )
-    return ClientConfigResponse(
-        default_from_number=config.default_from_number,
-        webhook_url=config.webhook_url,
-        webhook_secret_set=bool(config.webhook_secret),
-        visible_fields=config.visible_fields,
-        settings=config.settings,
-        analysis_llm_provider=config.analysis_llm_provider,
-        analysis_llm_model=config.analysis_llm_model,
-        analysis_prompt_hint=config.analysis_prompt_hint,
-        analysis_llm_api_key_set=bool(config.analysis_llm_api_key_enc),
-        default_workflow_code=config.default_workflow_code,
-    )
-
-
-@router.get("/keys", response_model=list[KeySummary])
-async def list_my_keys(
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> list[KeySummary]:
-    keys = await tenants.list_keys(session, tenant.client_id)
-    return [KeySummary.model_validate(key, from_attributes=True) for key in keys]
-
-
-@router.post("/keys", response_model=IssueKeyResponse, status_code=201)
-async def issue_my_key(
-    body: IssueKeyRequest,
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> IssueKeyResponse:
-    client = await session.get(Client, tenant.client_id)
-    if client is None:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "not_found", "message": "Client not found."},
-        )
-    raw_key, key_row = await tenants.issue_key(session, client, label=body.label)
-    return IssueKeyResponse(key_id=key_row.id, api_key=raw_key)
-
-
-@router.delete("/keys/{key_id}", status_code=204, response_model=None)
-async def revoke_my_key(
-    key_id: uuid.UUID,
-    tenant: TenantContext = Depends(get_current_tenant),
-    session: AsyncSession = Depends(get_session),
-) -> None:
-    key = await tenants.get_key(session, tenant.client_id, key_id)
-    if key is None:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "not_found", "message": f"No key with id '{key_id}'."},
-        )
-    tenants.revoke_key(key)

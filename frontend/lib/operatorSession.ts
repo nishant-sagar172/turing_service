@@ -1,7 +1,6 @@
 // Operator session — shared-password + HMAC-signed cookie.
 // Server-only module (uses node:crypto and next/headers). Never import into a
-// client component. Distinct from lib/session.ts (the tenant portal API key
-// helper) — this guards the operator console / admin proxy instead.
+// client component. Guards the operator console / admin proxy.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";

@@ -1,11 +1,4 @@
-"""Single source of truth for call-status vocabulary.
-
-``app/services/store.py`` and ``app/services/analytics.py`` both re-export
-these frozensets under their historical names (``TERMINAL_STATUSES`` /
-``_SUCCESS_STATUSES`` in store; ``CONNECTED`` / ``NOT_CONNECTED`` / ``TERMINAL``
-in analytics) so existing importers — ``app/routers/calls.py`` and
-``app/routers/webhooks.py`` — keep working unchanged.
-"""
+"""Single source of truth for call-status vocabulary."""
 
 from __future__ import annotations
 
@@ -24,9 +17,8 @@ NOT_CONNECTED_STATUSES: frozenset[str] = frozenset(
 )
 TERMINAL_STATUSES: frozenset[str] = CONNECTED_STATUSES | NOT_CONNECTED_STATUSES
 
-# Batch-level vocabulary — distinct from the call-level statuses above (see
-# app/routers/webhooks.py::BATCH_TERMINAL_STATUSES, which stays the live copy
-# until the router is migrated to import from here).
+# Campaigns get one webhook with the batch's own status and no execution id; one
+# of these is the only signal that the batch's calls are ready to pull.
 BATCH_TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"completed", "stopped", "failed", "cancelled", "canceled"}
 )

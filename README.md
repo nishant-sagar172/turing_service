@@ -1,444 +1,155 @@
 # turing_service
 
-A standardized, callable **micro-service that places outbound voice calls via
-the [Bolna](https://www.bolna.ai) voice-AI API**. Any platform can invoke it
-over an authenticated HTTP API; turing owns the Bolna integration, validates
-requests against each agent's variable contract, persists every call/batch in
-its own database, and (optionally) forwards call outcomes to a consumer's
-webhook.
+Places outbound AI voice calls for Kalaam through [Bolna](https://www.bolna.ai), saves each call,
+works out its outcome with an LLM, and sends the full result to Kalaam. Turing never reads or writes
+Kalaam's database; each hospital is a client here, with its own API key and webhook.
 
-- **Stack:** FastAPI · SQLAlchemy (async) + Alembic · PostgreSQL · httpx
-- **Default port:** `8005`
-- **Auth:** shared `X-API-Key` header on all business endpoints
-- **API version prefix:** `/v1`
+- **Backend:** FastAPI, async SQLAlchemy, Alembic, PostgreSQL 17, port `8005`
+- **Console:** Next.js in `frontend/`, port `3001`, for our own team only
 
----
+## How a campaign runs
 
-## 1. What it does
+1. Kalaam posts the recipients to `POST /v1/batches`. Turing checks them against the agent's prompt
+   variables and creates the batch in Bolna.
+2. Kalaam schedules it. Bolna needs at least 2 minutes' notice and rounds up to the next 10 minutes.
+3. Bolna reports finished calls to `POST /webhooks/voice`. Turing saves them, classifies each transcript
+   and posts the result to the client's webhook.
+4. Kalaam also polls `GET /v1/batches/{id}/executions`, which picks up anything a webhook missed.
 
-- **Single calls** — place one outbound call now or scheduled (`POST /v1/calls`).
-- **Batch campaigns** — create a batch from a JSON recipient list (turing builds
-  the CSV Bolna needs), schedule it, monitor executions, stop/delete.
-- **Per-agent variable validation** — reads an agent's Bolna prompt (read-only)
-  to discover its `{variables}` and rejects calls/batches missing a required
-  one (`422`), so you never place a call with an unfilled prompt.
-- **Agent & phone-number discovery** — list Bolna agents, an agent's variable
-  contract, and owned caller-IDs (for building UI dropdowns).
-- **Own datastore** — batches, calls (status/transcript/recording/cost), and
-  request logs live in turing's Postgres, independent of Bolna.
-- **Outcome pipeline** — receives Bolna execution webhooks, persists them, and
-  forwards a lean outcome to a configured consumer webhook (HMAC-signed).
-- **Standard API conventions** — `/v1` prefix, `X-Request-ID` on every
-  response, one consistent JSON error envelope.
+A result counts as sent only when the client answers with a success status. Until then it is retried
+every `SINGLE_CALL_SYNC_INTERVAL_MINUTES`, so a client can receive the same result twice and should match
+on `voice_call_id`. While the LLM is down, results wait up to 24 hours (`analysis_hold_hours`), then go without an outcome.
 
----
-
-## 2. Requirements
-
-- Python 3.12+
-- PostgreSQL 17 (provided via Docker Compose below)
-- A **Bolna API key** (Bearer token from your Bolna account)
-- Docker + Docker Compose (for the bundled Postgres)
-
----
-
-## 3. Setup
+## Run it locally
 
 ```bash
-cd turing_service
-
-# 1. Python env + deps
 python -m venv .venv
-.venv\Scripts\activate            # Windows (bash: source .venv/Scripts/activate)
-pip install -r requirements.txt
-
-# 2. Environment
-cp .env.example .env              # then edit — at minimum set BOLNA_API_KEY
-                                  # and change TURING_API_KEYS for anything real
-
-# 3. Database (dedicated Postgres on host port 5433)
-docker compose up -d postgres
-
-# 4. Apply the schema
+.venv\Scripts\activate                # bash: source .venv/Scripts/activate
+pip install -r requirements-dev.txt
+cp .env.example .env                  # set VOICE_ENGINE_API_KEY and ADMIN_API_KEY
+docker compose up -d postgres         # host port 5433
 alembic upgrade head
-
-# 5. Run the service
-uvicorn app.main:app --host 0.0.0.0 --port 8005 --reload
+uvicorn app.main:app --port 8005 --reload
 ```
 
-- Interactive API docs (Swagger): **http://localhost:8005/docs**
-- Liveness: **http://localhost:8005/health** · Readiness (checks DB):
-  **http://localhost:8005/health/ready**
+API docs: http://localhost:8005/docs. For the console, see [frontend/README.md](frontend/README.md).
 
-> The bundled Postgres uses host port **5433** to avoid colliding with other
-> local Postgres instances. Change it with `TURING_PG_PORT`.
+Bolna cannot reach `localhost`: leave `TURING_PUBLIC_URL` empty and rely on polling, or point it at a tunnel.
 
----
+Checks before pushing: `ruff format app/`, `ruff check app/`, `mypy app/`, `pytest`.
 
-## 4. Configuration (environment variables)
+## Settings
 
-Loaded from environment / `.env` (see `app/config.py`). Unknown vars are ignored.
+The server's own settings are in `app/config.py`, with examples in `.env.example`. Each hospital's are in the
+database, below.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BOLNA_API_KEY` | — (**required**) | Bolna Bearer token turing calls Bolna with |
-| `BOLNA_BASE_URL` | `https://api.bolna.ai` | Bolna API base URL |
-| `BOLNA_TIMEOUT_SECONDS` | `30` | httpx timeout for Bolna calls |
-| `BOLNA_DEFAULT_FROM_NUMBER` | _(unset)_ | Default caller-ID (E.164) when a request omits one |
-| `DATABASE_URL` | `postgresql+asyncpg://turing:turing@localhost:5433/turing_db` | turing's own Postgres (async) |
-| `TURING_API_KEYS` | `dev-turing-key` | **Comma-separated** accepted `X-API-Key` values. **Change in production.** |
-| `TURING_PUBLIC_URL` | _(unset)_ | Publicly reachable base URL of turing; used as the `webhook_url` handed to Bolna (`…/webhooks/bolna`). If unset, no webhook is attached (see §10). |
-| `KALAAM_WEBHOOK_URL` | _(unset)_ | Consumer callback URL turing forwards lean outcomes to. If unset, forwarding is disabled. |
-| `KALAAM_WEBHOOK_SECRET` | _(unset)_ | HMAC-SHA256 secret turing signs forwarded outcomes with (`X-Webhook-Signature`). |
-| `BOLNA_WEBHOOK_ALLOWED_IPS` | _(empty)_ | Comma-separated source IPs allowed to call `/webhooks/bolna` (Bolna publishes `13.203.39.153`). Empty disables the check (dev). |
-| `AGENT_VARIABLES_FILE` | `agent_variables.json` | Optional per-agent optional-variable overrides (see §9) |
-| `VALIDATE_AGENT_VARIABLES` | `true` | Reject calls/batches missing a required variable |
-| `PORT` / `HOST` / `LOG_LEVEL` / `ENVIRONMENT` | `8005` / `0.0.0.0` / `INFO` / `development` | Service basics |
-| `TURING_PG_USER` / `TURING_PG_PASSWORD` / `TURING_PG_DB` / `TURING_PG_PORT` | `turing` / `turing` / `turing_db` / `5433` | Compose Postgres settings |
+| `VOICE_ENGINE_API_KEY` | required | Bolna API key |
+| `ADMIN_API_KEY` | required | Key for `/v1/admin/*`, used by the console |
+| `DATABASE_URL` | local Postgres on 5433 | Turing's own database |
+| `VOICE_ENGINE_BASE_URL` | `https://api.bolna.ai` | Bolna address |
+| `VOICE_ENGINE_TIMEOUT_SECONDS` | `30` | Timeout for Bolna requests |
+| `VOICE_ENGINE_MAX_ATTEMPTS`, `VOICE_ENGINE_RETRY_DELAY_SECONDS` | `3`, `0.5` | Tries of a Bolna read, and the wait before the second (doubles after each) |
+| `VOICE_ENGINE_PAGE_SIZE`, `VOICE_ENGINE_MAX_PAGES` | `1000`, `100` | Reading a campaign's calls from Bolna |
+| `VOICE_DEFAULT_FROM_NUMBER` | unset | Caller number when neither the request nor the client has one |
+| `TURING_PUBLIC_URL` | unset | Turing's public address, given to Bolna for its webhooks |
+| `VOICE_WEBHOOK_ALLOWED_IPS` | empty | Addresses allowed to call `/webhooks/voice` (Bolna: `13.203.39.153`). Empty allows everyone |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | unset | Keys for clients without their own |
+| `ENCRYPTION_KEY` | unset | Encrypts clients' own LLM keys |
+| `VALIDATE_AGENT_VARIABLES` | `true` | Reject calls missing a prompt variable |
+| `AGENT_SYNC_INTERVAL_MINUTES` | `15` | Refresh agents and numbers from Bolna. `0` turns it off |
+| `SINGLE_CALL_SYNC_INTERVAL_MINUTES` | `5` | Check open single calls and retry unsent results. `0` turns it off |
+| `COMPLETION_CONCURRENCY` | `5` | Calls classified and sent at the same time |
+| `CLIENT_CONCURRENCY` | `10` | Hospitals whose unsent results are retried at the same time |
+| `OPEN_CALLS_PER_PASS` | `200` | Open single calls checked in one pass |
+| `CALLS_PER_STATEMENT` | `500` | Calls saved in one database statement |
+| `API_KEY_CACHE_TTL_SECONDS` | `60` | How long a revoked key can still work |
 
-> Note: the `KALAAM_*` names are generic "consumer webhook" settings (named for
-> the first consumer). Any platform that wants outcomes pushed to it sets these
-> to its own callback URL + secret.
+To add a hospital, create and approve it in the console; approving shows its first API key once. Its webhook
+address and secret, caller number, agents, numbers and LLM choice are set there too, not here.
 
----
+**Each hospital's settings** are its row in `client_config`, changed with
+`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and used from its next call. Turing
+does not check that a number is sensible.
 
-## 5. Authentication
+| Setting | Starts as | Purpose |
+|---|---|---|
+| `analysis_llm_provider`, `analysis_llm_model` | `openai`, `gpt-5.6-luna` | The LLM that classifies its calls |
+| `analysis_max_attempts`, `analysis_retry_delay_seconds` | `3`, `1` | Tries when the LLM fails, and the wait before the second (doubles after each) |
+| `analysis_hold_hours` | `24` | How long a result waits for an LLM that is down |
+| `webhook_timeout_seconds` | `10` | How long Kalaam has to accept a result |
+| `webhook_max_failures` | `3` | Failures in a row after which it is left until the next pass |
+| `results_per_pass`, `results_lookback_days` | `200`, `7` | Unsent results retried in one pass, and how old they may be |
+| `default_workflow_code` | `opd` | When a campaign names no workflow |
 
-All business endpoints under `/v1/*` require a shared secret in the
-**`X-API-Key`** header. Accepted keys come from `TURING_API_KEYS`
-(comma-separated — supports rotating/multiple keys).
+## API
+
+Errors always look like `{"error", "message", "detail", "request_id"}`, and every response carries
+`X-Request-ID`. Full request and response details are in `/docs`.
+
+| Who | Key | Endpoints |
+|---|---|---|
+| Kalaam | `X-API-Key` (per client), with the IDs below | `/v1/me`, `/v1/agents`, `/v1/phone-numbers`, `/v1/workflows`, `/v1/batches`, `/v1/calls`, `/v1/analytics`, `/v1/setup-lists`, `/v1/dates/resolve` |
+| Console | `X-Admin-Key` | `/v1/admin/*`, including single test calls |
+| Bolna | source address | `/webhooks/voice` |
+| Monitoring | none | `/health`, `/health/ready` (checks the database) |
+
+Every Kalaam request names who it is for. Without these it is refused:
+
+| ID | Sent as | Rule |
+|---|---|---|
+| Customer | `X-Customer-Id` | The client's customer ID in the console, the same as its Kalaam's `CLIENT_NAME`. 403 if the key belongs to another customer |
+| Centre | `X-Center-Id` | Saved with a campaign |
+| Patient | `kalaam_patient_id` on each recipient, `X-Patient-Id` on `/v1/calls/{execution_id}` | Empty (recipient) or `none` (header) when the call is linked to no patient |
+
+Create and schedule a campaign:
 
 ```bash
-curl -H "X-API-Key: dev-turing-key" http://localhost:8005/v1/agents
-```
-
-- Missing/invalid key → `401` with the standard error envelope.
-- `/health`, `/health/ready` are **open** (no key).
-- `/webhooks/bolna` is **not** key-protected; it's guarded by the
-  `BOLNA_WEBHOOK_ALLOWED_IPS` source-IP allowlist instead.
-
----
-
-## 6. API conventions
-
-- **Base URL:** `http://<host>:8005`
-- **Versioning:** business endpoints under `/v1`.
-- **Request ID:** every response carries `X-Request-ID` (also echoed in error
-  bodies) for cross-service tracing.
-- **Error envelope (always):**
-  ```json
-  { "error": "<code>", "message": "<human-readable>", "detail": <any|null>, "request_id": "<id>" }
-  ```
-  Upstream Bolna failures pass through Bolna's status code with
-  `error: "bolna_error"`; transport failures → `502`. Variable-validation
-  failures are `422` and keep their structured `detail`.
-- **Content type:** JSON in/out (turing handles the multipart encoding Bolna
-  requires internally).
-
----
-
-## 7. Endpoints
-
-### Health (open)
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Liveness — service name, version, environment |
-| GET | `/health/ready` | Readiness — confirms the turing DB is reachable |
-
-### Bolna status
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/v1/bolna/status` | Probe Bolna connectivity + credential validity (returns account info) |
-
-### Agents
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/v1/agents` | List all Bolna agents on the account |
-| GET | `/v1/agents/{agent_id}/variables` | The agent's required/optional prompt variables + system-injected list |
-
-### Phone numbers
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/v1/phone-numbers` | Owned caller-IDs + the configured default |
-
-### Calls (single)
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/v1/calls` | Place one call now, or schedule (`scheduled_at`) |
-| GET | `/v1/calls/{execution_id}` | Status / transcript / outcome (turing DB, refreshed from Bolna while live) |
-| POST | `/v1/calls/{execution_id}/stop` | Cancel a queued/scheduled call |
-
-### Batches (campaigns)
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/v1/batches` | Create a batch from a JSON recipient list (validates vars, persists) |
-| POST | `/v1/batches/upload` | Create a batch from a raw CSV upload (multipart) |
-| POST | `/v1/batches/{batch_id}/schedule` | Schedule a created batch to run |
-| GET | `/v1/batches/by-agent/{agent_id}` | List an agent's batches (live from Bolna) |
-| GET | `/v1/batches/{batch_id}` | Batch status (turing record, refreshed from Bolna) |
-| GET | `/v1/batches/{batch_id}/executions` | Per-call executions in the batch |
-| GET | `/v1/batches/{batch_id}/metrics` | Counts / cost / success-rate from turing's records |
-| POST | `/v1/batches/{batch_id}/stop` | Halt a running batch |
-| DELETE | `/v1/batches/{batch_id}` | Delete a batch |
-
-### Webhook (Bolna → turing; IP-allowlist)
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/webhooks/bolna` | Receives Bolna execution pushes; persists + forwards lean outcome |
-
----
-
-## 8. Usage examples
-
-All examples assume `KEY=dev-turing-key` and base `http://localhost:8005`.
-
-### Probe Bolna
-```bash
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/bolna/status
-```
-
-### Discover an agent's variables
-```bash
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/agents
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/agents/<agent_id>/variables
-# → { "agent_id": "...", "required": ["patient_name", ...],
-#     "optional": [], "system_injected": ["current_date", "to_number", ...] }
-```
-
-### Place a single call (now)
-```bash
-curl -X POST http://localhost:8005/v1/calls \
-  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
-  -d '{
-    "agent_id": "<agent_id>",
-    "recipient_phone_number": "+919876543210",
-    "user_data": { "patient_name": "Asha", "doctors_name": "Dr. Rao" },
-    "retry_config": { "enabled": true, "max_retries": 2,
-                      "retry_on_statuses": ["no-answer","busy"] }
-  }'
-# → { "status": "queued", "execution_id": "...", "warnings": [] }
-```
-Schedule instead of calling now by adding
-`"scheduled_at": "2026-07-20T18:30:00+00:00"` (ISO-8601 **numeric offset** — the
-`Z` suffix is rejected by Bolna; turing normalizes it if present).
-
-### Track a call
-```bash
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/calls/<execution_id>
-```
-
-### Create + schedule a campaign
-```bash
-# 1. Create (returns batch_id; batch is a draft until scheduled)
 curl -X POST http://localhost:8005/v1/batches \
-  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
-  -d '{
-    "agent_id": "<agent_id>",
-    "from_phone_numbers": ["+918035739222"],
-    "retry_config": { "enabled": true, "max_retries": 1 },
-    "recipients": [
-      { "contact_number": "+9199...", "patient_name": "Asha", "doctors_name": "Dr. Rao" },
-      { "contact_number": "+9198...", "patient_name": "Ravi", "doctors_name": "Dr. Rao" }
-    ]
-  }'
-# → { "batch_id": "<bolna_batch_id>", "state": "created", "warnings": [] }
+  -H "X-API-Key: $KEY" -H "X-Customer-Id: batra" -H "X-Center-Id: $CENTER" -H "Content-Type: application/json" \
+  -d '{"agent_id": "<agent_id>", "workflow_code": "opd",
+       "recipients": [{"contact_number": "+9199...", "kalaam_patient_id": "<patient id>",
+                       "patient_name": "Asha"}]}'
 
-# 2. Schedule it (Bolna runs it at this time)
 curl -X POST http://localhost:8005/v1/batches/<batch_id>/schedule \
-  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
-  -d '{ "scheduled_at": "2026-07-20T18:30:00+00:00" }'
-# → { "message": "success", "state": "scheduled" }
-
-# 3. Monitor
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/batches/<batch_id>
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/batches/<batch_id>/executions
-curl -H "X-API-Key: $KEY" http://localhost:8005/v1/batches/<batch_id>/metrics
+  -H "X-API-Key: $KEY" -H "X-Customer-Id: batra" -H "X-Center-Id: $CENTER" -H "Content-Type: application/json" \
+  -d '{"scheduled_at": "2026-07-20T18:30:00+00:00"}'
 ```
 
-**Recipient contract:** each recipient object needs `contact_number` (E.164);
-every other key becomes a prompt variable for that call. turing validates the
-variables against the agent's contract (§9) before creating the batch.
+Every recipient field except `contact_number`, `kalaam_patient_id`, `patient_uhid` and `client_ref` is a
+prompt variable. Names are case-sensitive and all are
+required unless marked optional for that client's agent; `GET /v1/agents/{agent_id}/variables` lists them.
 
----
+**Client webhook:** results go to the client's webhook address, campaign status changes to `/events` beside
+it when that address ends in `/call-completed`. When the client has a secret, the body is signed in
+`X-Webhook-Signature: sha256=<hmac>`. Every body carries `customer_id` and
+`center_id`, and a call result also `patient_id`. The payloads are built in `app/services/outcome_notifier.py`.
 
-## 9. Variable validation (per agent)
+## Database
 
-turing reads the selected agent's Bolna prompt (read-only) and extracts its
-`{placeholder}` variables. On a call/batch it checks the supplied variables:
+| Table | Holds |
+|---|---|
+| `clients`, `client_config`, `client_api_keys` | Each hospital, its settings and its hashed keys |
+| `client_setup_lists` | Each centre's task types, outcome groups, outcomes and reasons in use, sent by Kalaam after a Setup save and once a day. Nothing reads them yet |
+| `client_agent_config`, `client_phone_numbers` | The agents and numbers a client may use |
+| `agent_catalog`, `phone_number_catalog` | Copies of Bolna's agents and numbers |
+| `batches`, `calls`, `call_analysis` | Campaigns, calls and their classified outcomes |
 
-- **Missing a required variable →** `422` with a structured `detail`
-  (`{error: "missing_required_variables", required: [...], rows: [...]}`).
-- **Extra/unused variable →** allowed, returned as a non-blocking `warning`.
-- **System variables** (`current_date`, `to_number`, `execution_id`, …) are
-  auto-injected by Bolna and must not be supplied.
+The models are in `app/db/models.py`. Every change is an Alembic migration.
 
-Every prompt variable is **required by default**. To mark some optional per
-agent, add an entry to the file named by `AGENT_VARIABLES_FILE`
-(`agent_variables.json`), e.g.:
-```json
-{ "<agent_id>": { "optional": ["nickname"] } }
-```
-Set `VALIDATE_AGENT_VARIABLES=false` to disable validation entirely.
-
-> Variable names are **case-sensitive** and must match the agent's prompt
-> placeholders exactly (e.g. `Follow_Up_Date` vs `follow_up_date`). Use
-> `GET /v1/agents/{id}/variables` as the source of truth.
-
----
-
-## 10. Scheduling & outcome flow
-
-**Scheduling (batches):** Bolna requires `scheduled_at` **≥ 2 minutes** in the
-future and **rounds up to the next 10-minute mark**. Bolna itself executes the
-batch at that time; turing does not need to trigger it. (turing sends the
-schedule as multipart/form-data, as Bolna requires.)
-
-**Outcomes:** when a call finishes, Bolna POSTs the execution to
-`POST /webhooks/bolna`. turing persists it (status, transcript, recording, cost)
-and — if `KALAAM_WEBHOOK_URL` is set — forwards a **lean outcome** to that URL,
-signed with `X-Webhook-Signature: sha256=<hmac>` (secret `KALAAM_WEBHOOK_SECRET`).
-
-> **Local-dev caveat:** Bolna cannot reach `localhost`. For real-time webhooks,
-> set `TURING_PUBLIC_URL` to a publicly reachable URL (e.g. an ngrok tunnel) so
-> turing attaches a reachable `webhook_url` to Bolna batches/calls. Without a
-> public URL, consumers should **poll** `GET /v1/calls/{id}` /
-> `GET /v1/batches/{id}/executions` to reconcile outcomes.
-
-Simulate a webhook locally (no real call):
-```bash
-curl -X POST http://localhost:8005/webhooks/bolna -H "Content-Type: application/json" \
-  -d '{ "id": "test-exec-1", "status": "completed", "total_cost": 3.2,
-        "conversation_duration": 33,
-        "telephony_data": { "to_number": "+9199...", "recording_url": "https://..." },
-        "context_details": { "recipient_data": { "patient_uhid": "UH1" } },
-        "batch_run_details": { "batch_id": "<bolna_batch_id>" } }'
-```
-
----
-
-## 11. Data model (turing's Postgres)
-
-Three tables, all UUID primary keys, all carrying `created_at` / `updated_at`
-(timezone-aware, auto-managed). `batches` and `calls` form the campaign→call
-hierarchy; `request_logs` stands alone as an audit trail.
+## Code
 
 ```
- ┌──────────────────────────────────────────────┐
- │ batches                    (one per campaign) │
- ├──────────────────────────────────────────────┤
- │ PK  id                 uuid                    │
- │     client             varchar(64)   caller    │
- │     agent_id           varchar(64)   NN        │
- │     from_number        varchar(32)   caller-ID │
- │     mode               varchar(16)   NN 'batch'│
- │     retry_config       jsonb                   │
- │ U,IX bolna_batch_id    varchar(64)  ← Bolna id │
- │     status             varchar(32)   NN        │
- │     total_count        integer       NN        │
- │     valid_count        integer                 │
- │     scheduled_at       varchar(64)             │
- │     recipients_snapshot jsonb                  │
- │     created_at / updated_at  timestamptz  NN   │
- └───────────────┬──────────────────────────────┘
-                 │ 1
-                 │            batches.id  =  calls.batch_id
-                 │ N          (ON DELETE: none — calls keep the fk)
- ┌───────────────┴──────────────────────────────┐
- │ calls              (one per Bolna execution:  │
- │                     single sends AND members) │
- ├──────────────────────────────────────────────┤
- │ PK   id                uuid                    │
- │ FK,IX batch_id         uuid  → batches.id  (nullable: single sends have none) │
- │      client            varchar(64)             │
- │      agent_id          varchar(64)   NN        │
- │ IX   contact_number    varchar(32)             │
- │ IX   patient_ref       varchar(128)  consumer's patient key (e.g. uhid) │
- │ U,IX bolna_execution_id varchar(64)  ← idempotency key │
- │      status            varchar(32)   NN        │
- │      transcript        text                    │
- │      recording_url     text                    │
- │      extracted_data    jsonb                   │
- │      cost              double precision         │
- │      duration          double precision         │
- │      hangup_reason     varchar(128)            │
- │      retry_count       integer                 │
- │      raw_payload       jsonb   full Bolna push │
- │      created_at / updated_at  timestamptz  NN  │
- └──────────────────────────────────────────────┘
-
- ┌──────────────────────────────────────────────┐
- │ request_logs        (audit — no relationships)│
- ├──────────────────────────────────────────────┤
- │ PK   id             uuid                       │
- │ IX   request_id     varchar(36)   NN  X-Request-ID │
- │      client         varchar(64)       key-XXXXXX   │
- │      method         varchar(8)    NN               │
- │      endpoint       varchar(256)  NN               │
- │      status_code    integer       NN               │
- │      latency_ms     double precision NN            │
- │      created_at / updated_at  timestamptz  NN      │
- └──────────────────────────────────────────────┘
-
- Legend:  PK = primary key   FK = foreign key   U = unique
-          IX = indexed       NN = NOT NULL
+app/routers/    endpoints
+app/services/   call placement, sync, analysis, sending results, analytics
+app/core/       Bolna client, call statuses, prompt variables, recipient CSV, encryption
+app/db/         models, sessions, locks that keep two workers from doing the same work
+app/schemas/    request and response models
+db_rollout/     scripts to run before and after deploying to a customer's database
 ```
 
-**How the tables are used**
+## Deploying
 
-- **`batches`** — one row per campaign, created 1:1 with a Bolna batch. `bolna_batch_id`
-  is the unique handle turing looks a batch up by; `status` tracks the lifecycle
-  (`created → scheduled → running → completed / stopped / failed / deleted`);
-  `recipients_snapshot` keeps the exact JSON that was submitted.
-- **`calls`** — one row per outbound call. A **single send** has `batch_id = NULL`;
-  a **campaign member** points back to its `batches.id`. `bolna_execution_id` is the
-  **idempotency key**: outcome upserts (webhook *and* reconcile poll) key on it, so
-  repeated deliveries for the same execution re-write the same row rather than
-  duplicating. `raw_payload` stores the full Bolna push; `transcript` / `recording_url`
-  / `cost` / `duration` are the extracted outcome fields.
-- **`request_logs`** — written by the request middleware for every business call:
-  the `X-Request-ID`, the non-secret caller label (`client` = `key-XXXXXX`), method,
-  endpoint, resulting status, and latency. No FK to the other tables — pure audit.
-
-**Consumer split:** turing is the source of truth for the *full* record (transcript,
-raw payload, cost). A consumer like Kalaam stores only a **lean outcome** keyed by
-`bolna_execution_id` + `patient_ref`, and calls back into turing for detail.
-
----
-
-## 12. Project layout
-
-```
-app/
-├── main.py            # app factory, router registration, middleware, error handlers
-├── config.py          # settings (env / .env)
-├── auth.py            # X-API-Key dependency
-├── middleware.py      # X-Request-ID + request logging
-├── errors.py          # standard error envelope + handlers
-├── core/
-│   ├── bolna_client.py  # async httpx client for the Bolna API
-│   ├── variables.py     # prompt-variable extraction + validation
-│   └── csv_utils.py     # JSON recipients → Bolna CSV
-├── routers/           # health, bolna, agents, phone_numbers, calls, batches, webhooks
-├── schemas/           # pydantic request/response models
-├── services/          # store (DB persistence), variables, kalaam_notifier (webhook forward)
-└── db/
-    ├── models.py        # SQLAlchemy models (batches, calls, request_logs)
-    └── session.py       # async engine/session
-alembic/               # migrations (0001_initial)
-docker-compose.yml     # dedicated Postgres (host :5433)
-frontend/              # optional dev console (Next.js) — not required to run the service
-```
-
----
-
-## 13. Operational notes
-
-- **Ports in this workspace:** turing app `8005`, turing Postgres `5433`
-  (distinct from other local Postgres on `5432` / `5434`).
-- **Reset DB:** `docker compose down -v` (drops the volume) then
-  `docker compose up -d postgres && alembic upgrade head`.
-- **Production checklist:** set a strong `TURING_API_KEYS`; set
-  `BOLNA_WEBHOOK_ALLOWED_IPS=13.203.39.153`; set `TURING_PUBLIC_URL` +
-  `KALAAM_WEBHOOK_URL` / `KALAAM_WEBHOOK_SECRET` for the outcome pipeline; run
-  behind TLS.
-</content>
+Run the "Deploy to GCP" workflow in GitHub Actions. Follow [db_rollout/README.md](db_rollout/README.md) for
+the database steps before and after. In production, set `VOICE_WEBHOOK_ALLOWED_IPS` and serve over HTTPS.

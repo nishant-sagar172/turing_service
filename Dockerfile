@@ -31,7 +31,8 @@ EXPOSE 8005
 
 USER turing
 
+# Trust only private addresses (nginx, the console) to say who the sender is.
 CMD ["uvicorn", "app.main:create_app", "--factory", \
      "--host", "0.0.0.0", "--port", "8005", \
      "--workers", "2", "--proxy-headers", \
-     "--forwarded-allow-ips", "*"]
+     "--forwarded-allow-ips", "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"]

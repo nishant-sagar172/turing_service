@@ -1,0 +1,399 @@
+"""What the AI is told to do with a finished call: its instructions, the outcomes it may
+choose, the form of its answer, and the call itself.
+
+Each part has its own function and the outcomes come from the call's workflow, so a rule
+or a list that later decides a part changes that function only. No DB, no LLM, no I/O.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from app.db.models import Call
+from app.services.dispositions import resolve_disposition
+from app.services.workflows import outcomes_for_workflow
+from app.services.workflows import resolve as resolve_workflow
+
+URGENCY_LEVELS = frozenset({"low", "medium", "high"})
+
+_INTRODUCTION = """\
+You are a call outcome classifier for an outbound patient healthcare voice \
+service (follow-ups, appointment reminders, check-ins, admission coordination).
+
+Transcripts can be in ANY language — Hindi, English, Hinglish, or any other \
+Indian or regional language (Tamil, Telugu, Kannada, Malayalam, Marathi, \
+Bengali, Gujarati, Punjabi, Odia, …), often code-mixed — with transcription \
+noise and disfluencies. Classify by INTENT, not exact wording. The signal \
+phrases below are illustrative (mostly Hindi/Hinglish): apply the same meaning \
+in whatever language the call is in. Read the FULL transcript; the outcome \
+often depends on the last few exchanges.
+
+Classify into exactly ONE call_outcome. Return the single best match."""
+
+# What each outcome means, in the order the AI reads them.
+_OUTCOME_DEFINITIONS = {
+    "escalation": """\
+- escalation: Patient or relative reports ANY active/worsening symptom, adverse \
+drug reaction, self-harm/suicidal mention, or explicitly requests urgent callback. \
+HIGHEST PRIORITY — if escalation criteria are met alongside any other outcome, \
+always pick escalation.
+  Signals: "दर्द हो रहा है", "बुखार आ रहा है", "sugar बहुत high हो गया", \
+"सूजन है", "तकलीफ़ बढ़ गई", "urgent appointment चाहिए"
+  Still classify urgency, symptoms_reported, and requests as normal.""",
+    "completed_visited": """\
+- completed_visited: Patient or family confirms the visit/admission/procedure \
+has ALREADY been completed at THIS hospital (bed assigned, paperwork done). \
+Already happened, past tense.
+  Signals: "आज ही consult करके आए", "ho gaya", "admit ho chuke hain", \
+"kal hi surgery hui", "already came", "procedure done", "दिखा के आए हैं"
+  NOT: "aayenge" (future — that's scheduled_booking)""",
+    "scheduled_booking": """\
+- scheduled_booking: A specific date/appointment is FIXED and BOOKED for the \
+future but has not happened yet. Patient or family explicitly agrees to a \
+proposed slot or names one.
+  Signals: "हां कर दीजिए", "10 September ko aa jayenge", "book kar do", \
+"हां perfect", "दस सितंबर को"
+  NOT: "dekhte hain", "sochenge", "try karenge", "maybe next week" (follow_up)
+  NOT: date proposed by agent but patient hasn't confirmed (follow_up)""",
+    "done_elsewhere": """\
+- done_elsewhere: Patient chose, or was already treated/admitted, at a \
+DIFFERENT hospital instead of this one. Decision is final — they are not \
+coming here.
+  Signals: "doosre hospital mein karwa liya", "we went to [other hospital]", \
+"already admitted elsewhere", "wahan se treatment ho gaya\"""",
+    "wants_cost_estimate": """\
+- wants_cost_estimate: Patient asking for an approximate cost/package price \
+BEFORE deciding anything. No commitment yet.
+  Signals: "kitna kharcha aayega", "package cost kya hai", "estimate bhej do\"""",
+    "wants_discount": """\
+- wants_discount: Patient HAS the cost estimate but is concerned about \
+affordability (cost concern). Asking for a discount/negotiation.
+  Signals: "bahut zyada hai", "kuch discount milega", "afford nahi kar sakte\"""",
+    "insurance_concern": """\
+- insurance_concern: Decision on hold because of an insurance/TPA approval or \
+coverage question.
+  Signals: "insurance se hoga kya", "TPA approval pending", "cashless milega\"""",
+    "loan_required": """\
+- loan_required: Patient needs financing help (EMI/medical loan) to afford \
+the treatment.
+  Signals: "EMI ka option hai", "loan mil sakta hai", "installments mein\"""",
+    "on_medications": """\
+- on_medications: Patient is currently on a course of medicines and the \
+admission/procedure is deferred until it is done.
+  Signals: "dawai chal rahi hai", "doctor ne 2 weeks bola hai\"""",
+    "waiting_reports": """\
+- waiting_reports: Diagnostic tests (labs/scans) are done but results are \
+not back yet, so the decision is paused.
+  Signals: "reports aane do", "test hua hai results pending", \
+"report test karke aana hai\"""",
+    "medical_clearance_pending": """\
+- medical_clearance_pending: Needs a fitness/clearance sign-off from another \
+specialist (e.g. cardiac, anaesthesia) before proceeding.
+  Signals: "cardiac clearance chahiye", "anaesthesia clearance pending\"""",
+    "waiting_doctor_confirmation": """\
+- waiting_doctor_confirmation: The treating doctor's final go-ahead is still \
+pending before the plan can move forward.
+  Signals: "doctor se puchna hai", "doctor ne abhi nahi bola\"""",
+    "waiting_referral_letter": """\
+- waiting_referral_letter: A referral document (from the primary insurer) is \
+still required before admission/proceeding.
+  Signals: "referral letter nahi aaya", "insurer se letter chahiye", \
+"referral chahiye hoga\"""",
+    "wants_second_opinion": """\
+- wants_second_opinion: Patient wants to consult, or has already consulted, \
+another doctor/hospital before committing.
+  Signals: "doosre doctor se dikhayenge", "second opinion lena hai\"""",
+    "follow_up": """\
+- follow_up: No firm decision either way yet; the caller has to be contacted \
+again later. Patient ACTIVELY asks to be contacted again or is undecided but \
+not refusing. Use ONLY when no more specific outcome fits.
+  Signals: "baad mein call karo", "sochenge", "family se baat karke batata \
+hoon", "main call karunga", "verify karke batata hoon", "dekhte hain"
+  NOT: call just ending abruptly with no patient response (that's call_dropped)
+  NOT: explicit "nahi karwana" / "don't call again" (that's declined)""",
+    "call_dropped": """\
+- call_dropped: Call was connected and real conversation happened (at minimum \
+patient identity was confirmed AND some health/appointment discussion began), \
+but the call ended abruptly WITHOUT a conclusion. No booking, no refusal, no \
+explicit follow-up request — the call just stopped.
+  Signals: transcript ends mid-sentence, agent says "हेलो, आप लाइन पर हैं?" \
+or "Have a good day" after silence, no closure from patient side, agent's \
+last message is unanswered.
+  NOT: greeting-only calls with no health discussion (that's no_output)""",
+    "declined": """\
+- declined: Patient EXPLICITLY and UNAMBIGUOUSLY refuses to proceed with this \
+hospital/treatment. Clear refusal language, not just declining a specific date.
+  Signals: "nahi karwana hai", "don't call again", "not interested", \
+"cancel karo", "remove my number", "kisi doctor ke paas nahi jana"
+  NOT: "नहीं" to a specific proposed date (that's follow_up if they want \
+another date, or call_dropped if call ends)
+  NOT: curt tone alone — need explicit refusal words""",
+    "no_output": """\
+- no_output: Call connected but no meaningful patient interaction. Only \
+greetings and/or identity check, OR wrong number, OR voicemail/IVR, OR \
+immediate hangup, OR dead air, OR unintelligible transcript.
+  Signals: transcript is just "hello" + introduction + silence/hangup, \
+"wrong number hai", third party can't relay, "Have a good day" after \
+no response to first question.
+  NOT: patient confirmed identity AND health was discussed (call_dropped)""",
+}
+
+# Highest first.
+PRIORITY_ORDER = (
+    "escalation",
+    "scheduled_booking",
+    "completed_visited",
+    "done_elsewhere",
+    "wants_cost_estimate",
+    "wants_discount",
+    "insurance_concern",
+    "loan_required",
+    "wants_second_opinion",
+    "on_medications",
+    "waiting_doctor_confirmation",
+    "waiting_reports",
+    "medical_clearance_pending",
+    "waiting_referral_letter",
+    "call_dropped",
+    "follow_up",
+    "declined",
+    "no_output",
+)
+
+_RULES = """
+
+STRICT RULES:
+1. A patient saying "नहीं" to a SPECIFIC DATE is NOT declined — it is \
+follow_up (if they indicate willingness to reschedule) or call_dropped \
+(if the call ends without resolution).
+2. A patient saying they are fine / "ठीक हूं" and the call ending without \
+reaching the appointment question = call_dropped, NOT no_output \
+(health was discussed).
+3. Every call MUST map to one of the listed outcomes. There is no "other" bucket.
+4. If torn between escalation and any other outcome, pick escalation. Never \
+default to follow_up when a more specific outcome matches what was actually said.
+5. Third party answering: classify based on what the third party communicates. \
+"Patient is fine, we'll come" = follow_up. "Patient went elsewhere" = \
+done_elsewhere. Third party can't relay = no_output.
+
+ASSESSMENT (fill for every call):
+- urgency: "low" (routine), "medium" (needs attention within days), \
+"high" (needs same-day/next-day human review — acute symptoms, adverse \
+reaction, vulnerable patient)
+- confidence: 0.0-1.0. Lower for: unclear audio, heavy code-switching, \
+ambiguous intent, transcript cut off at critical moment
+- symptoms_reported: ANY symptom mentioned, in ANY outcome — not just \
+escalation. Include denied symptoms as "[symptom] (denied)".
+- requests: concrete asks the patient (or whoever answered) made — not the agent's own questions or offers
+- summary: 2-3 sentences, crux first. Sentence 1: the decision point — what the agent offered or asked at the key moment and how the respondent answered (accepted / refused / deferred / reported a symptom), briefly quoting their decisive words translated to English when intent is subtle. Sentence 2: the concrete next step (date booked, callback promised, escalation reason, or none). Mention who answered only if it wasn't the patient. Skip greetings, introductions, and identity checks.
+- reason: Why you chose this call_outcome. One sentence.
+
+OUTPUT LANGUAGE: Write summary, reason, requests and symptoms_reported in ENGLISH, whatever language the call was in. Translate what was said; do not transliterate or copy non-English text."""
+
+# (the outcome shown, the example)
+_EXAMPLES = (
+    (
+        "call_dropped",
+        """\
+call_dropped:
+Agent asks about health. Patient's wife says "ठीक है". Agent proposes \
+10 September appointment. No response. Agent says "हेलो, आप लाइन पर हैं?" \
+Call ends.
+→ call_outcome: "call_dropped" (appointment proposed but call ended with \
+no response — no confirmation, no refusal, no "call later")""",
+    ),
+    (
+        "completed_visited",
+        """\
+completed_visited:
+Agent asks about health. Son says "ma'am आज ही consult करके आए हूं" and \
+"after fifteen days होगा". Declines booking, says "मैं doctor को call करके \
+pick up कर लेता हूं".
+→ call_outcome: "completed_visited" (patient already visited today, \
+follow-up timeline is set by doctor)
+→ summary: "Offered a follow-up booking, the patient's son declined, saying \
+they consulted the doctor today and the next visit is in fifteen days. No \
+booking made; the son will coordinate directly with the doctor.\"""",
+    ),
+    (
+        "scheduled_booking",
+        """\
+scheduled_booking:
+Agent asks if patient wants 10 September appointment. Patient says \
+"दस सितंबर कर दीजिए ठीक है". Agent confirms "appointment book कर दी गई है".
+→ call_outcome: "scheduled_booking" (explicit confirmation of specific date)""",
+    ),
+    (
+        "escalation",
+        """\
+escalation:
+Agent asks about joint/knee/back pain. Patient says "हां अभी है जी" and \
+"कल परसों है sir चालू होकर". Agent arranges urgent appointment.
+→ call_outcome: "escalation" (ongoing/worsening pain reported)
+→ summary: "Asked about joint pain, the patient confirmed it is ongoing and \
+started again in the last day or two. Agent arranged an urgent appointment \
+for review.\"""",
+    ),
+    (
+        "declined",
+        """\
+declined:
+Agent proposes follow-up. Patient says "नहीं ma'am", explains "मेरी तबीयत \
+बिल्कुल fine है" and "ठीक नहीं होंगे तभी तो आऐंगे ना". Firm refusal, \
+will come only if sick.
+→ call_outcome: "declined" (explicit, repeated refusal of follow-up care)""",
+    ),
+    (
+        "follow_up",
+        """\
+follow_up:
+Agent proposes 10 September. Son says "यह one thing मैं उनसे verify करूंगा" \
+and "मैं call करूंगा".
+→ call_outcome: "follow_up" (actively deferred — will check and call back)
+→ summary: "Offered a 10 September appointment, the patient's son deferred, \
+saying he will verify with the patient and call back. No booking made; \
+awaiting the son's callback.\"""",
+    ),
+    (
+        "no_output",
+        """\
+no_output:
+Agent introduces herself, asks "क्या मैं X जी से बात कर रही हूँ?" Patient \
+says "नहीं wrong number है". Agent ends call.
+→ call_outcome: "no_output" (wrong number, no patient interaction)""",
+    ),
+    (
+        "escalation",
+        """\
+escalation (adverse drug reaction):
+Relative says "doctor को बताया गया है कि mommy को sugar है उसके बावजूद \
+उन्होंने medicine ऐसी दी जिससे उनका sugar high हो गया". Declines appointment.
+→ call_outcome: "escalation" (adverse drug reaction — escalation overrides \
+the declined appointment)""",
+    ),
+)
+
+
+def build_system_prompt(workflow_code: str | None) -> str:
+    """The AI's instructions for a call of this workflow."""
+    return "".join(
+        (
+            _INTRODUCTION,
+            _outcome_definitions(workflow_code),
+            _priority_order(workflow_code),
+            _disposition_reference(workflow_code),
+            _RULES,
+            _examples(workflow_code),
+        )
+    )
+
+
+def _outcome_definitions(workflow_code: str | None) -> str:
+    valid = outcomes_for_workflow(workflow_code)
+    definitions = [
+        text for outcome, text in _OUTCOME_DEFINITIONS.items() if outcome in valid
+    ]
+    return "\n\n".join(["\nOUTCOMES (pick exactly one):", *definitions])
+
+
+def _priority_order(workflow_code: str | None) -> str:
+    valid = outcomes_for_workflow(workflow_code)
+    chain = " > ".join(o for o in PRIORITY_ORDER if o in valid)
+    return (
+        f"\n\nPRIORITY ORDER (if multiple outcomes apply, pick the highest):\n{chain}"
+    )
+
+
+def _disposition_reference(workflow_code: str | None) -> str:
+    # Rendered from the live mapping so the prompt can never drift from what turing stores.
+    code = resolve_workflow(workflow_code).code
+    valid = outcomes_for_workflow(workflow_code)
+    lines = []
+    for outcome in (o for o in PRIORITY_ORDER if o in valid):
+        disposition = resolve_disposition(code, outcome)
+        label = f'status "{disposition.status}"'
+        if disposition.sub_status:
+            label += f', sub-status "{disposition.sub_status}"'
+        lines.append(f"- {outcome} → {label}")
+    return (
+        "\n\nDISPOSITION REFERENCE (context only — return call_outcome; turing "
+        "assigns the Disposition Status / Sub Status):\n" + "\n".join(lines)
+    )
+
+
+def _examples(workflow_code: str | None) -> str:
+    valid = outcomes_for_workflow(workflow_code)
+    shown = [text for outcome, text in _EXAMPLES if outcome in valid]
+    return "\n\nEXAMPLES (from real production calls):" + "".join(
+        f"\n\nEXAMPLE {number} — {text}" for number, text in enumerate(shown, start=1)
+    )
+
+
+def build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
+    valid = outcomes_for_workflow(workflow_code)
+    return {
+        "name": "classify_call",
+        "description": "Classify a call outcome and generate structured analysis.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            # reason precedes call_outcome so the model reasons before labelling.
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "Why this call_outcome was assigned, in English.",
+                },
+                "call_outcome": {
+                    "type": "string",
+                    "enum": sorted(valid),
+                },
+                "summary": {
+                    "type": "string",
+                    "description": (
+                        "2-3 sentences in English, crux first: the decision point "
+                        "(what the agent offered and how the respondent answered), "
+                        "then the concrete next step."
+                    ),
+                },
+                "requests": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Concrete asks the patient (or whoever answered) made, in English."
+                    ),
+                },
+                "urgency": {
+                    "type": "string",
+                    "enum": sorted(URGENCY_LEVELS),
+                    "description": "How urgently this call needs human follow-up.",
+                },
+                "confidence": {
+                    "type": "number",
+                    "description": "Confidence in this classification, from 0.0 to 1.0.",
+                },
+                "symptoms_reported": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Symptoms the patient mentioned, if any, in English.",
+                },
+            },
+            "additionalProperties": False,
+            "required": [
+                "reason",
+                "call_outcome",
+                "summary",
+                "requests",
+                "urgency",
+                "confidence",
+                "symptoms_reported",
+            ],
+        },
+    }
+
+
+def build_user_content(call: Call) -> str:
+    parts = [f"TRANSCRIPT:\n{call.transcript}"]
+    if call.extracted_data:
+        parts.append(f"EXTRACTED DATA:\n{json.dumps(call.extracted_data, indent=2)}")
+    return "\n\n".join(parts)

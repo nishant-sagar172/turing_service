@@ -12,8 +12,9 @@ from typing import Any, cast
 import pytest
 
 from app.config import Settings
-from app.db.models import Call, CallAnalysis
+from app.db.models import Call, CallAnalysis, ClientConfig
 from app.services import analysis as analysis_service
+from app.services import analysis_prompt
 from app.services.outcome_notifier import build_outcome
 
 TRANSCRIPT = (
@@ -81,12 +82,20 @@ class _FakeOpenAICompletions:
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
 
-def _settings(provider: str) -> Settings:
+def _config(provider: str) -> ClientConfig:
+    return ClientConfig(
+        analysis_llm_provider=provider,
+        analysis_llm_model="the-client's-model",
+        analysis_max_attempts=3,
+        analysis_retry_delay_seconds=0,
+        default_workflow_code="opd",
+    )
+
+
+def _settings() -> Settings:
     return cast(
         Settings,
         types.SimpleNamespace(
-            llm_provider=provider,
-            llm_model=None,
             anthropic_api_key="test-anthropic-key",
             openai_api_key="test-openai-key",
             encryption_key=None,
@@ -130,7 +139,7 @@ def _stub_openai(
 
 
 def test_tool_schema_is_strict_and_reasons_before_labelling() -> None:
-    schema = analysis_service._build_tool_schema(None)
+    schema = analysis_prompt.build_tool_schema(None)
 
     assert schema["strict"] is True
     assert schema["input_schema"]["additionalProperties"] is False
@@ -140,7 +149,7 @@ def test_tool_schema_is_strict_and_reasons_before_labelling() -> None:
 
 
 def test_system_prompt_asks_for_crux_first_summary() -> None:
-    prompt = analysis_service._build_system_prompt(None)
+    prompt = analysis_prompt.build_system_prompt(None)
 
     assert "crux first" in prompt
     assert "decision point" in prompt
@@ -158,7 +167,8 @@ async def test_anthropic_flow_persists_analysis_and_reaches_the_webhook(
     analysis = await analysis_service.analyze_call(
         session,  # type: ignore[arg-type]
         call,
-        _settings("anthropic"),
+        _settings(),
+        _config("anthropic"),
     )
 
     assert analysis is not None
@@ -169,9 +179,10 @@ async def test_anthropic_flow_persists_analysis_and_reaches_the_webhook(
     assert analysis.summary == LLM_RESULT["summary"]
     assert analysis.reason == LLM_RESULT["reason"]
     assert analysis.urgency == "low"
-    assert str(analysis.model_used).startswith("anthropic/")
+    assert analysis.model_used == "anthropic/the-client's-model"
+    assert messages.sent["model"] == "the-client's-model"
 
-    payload = build_outcome(call, None, analysis)
+    payload = build_outcome(call, None, analysis, customer_id="hospital")
 
     block = payload["analysis"]
     assert block["summary"] == LLM_RESULT["summary"]
@@ -193,7 +204,8 @@ async def test_openai_flow_sends_strict_schema_in_reason_first_order(
     analysis = await analysis_service.analyze_call(
         _FakeSession(),  # type: ignore[arg-type]
         call,
-        _settings("openai"),
+        _settings(),
+        _config("openai"),
     )
 
     assert analysis is not None
@@ -202,7 +214,9 @@ async def test_openai_flow_sends_strict_schema_in_reason_first_order(
     assert list(json_schema["schema"]["properties"])[0] == "reason"
     assert analysis.summary == LLM_RESULT["summary"]
     assert (
-        build_outcome(call, None, analysis)["analysis"]["reason"]
+        build_outcome(call, None, analysis, customer_id="hospital")["analysis"][
+            "reason"
+        ]
         == (LLM_RESULT["reason"])
     )
 
@@ -216,7 +230,8 @@ async def test_unknown_outcome_fails_safe_to_escalation(
     analysis = await analysis_service.analyze_call(
         _FakeSession(),  # type: ignore[arg-type]
         _call(),
-        _settings("anthropic"),
+        _settings(),
+        _config("anthropic"),
     )
 
     assert analysis is not None
@@ -233,7 +248,8 @@ async def test_truncated_anthropic_response_records_no_analysis(
     analysis = await analysis_service.analyze_call(
         session,  # type: ignore[arg-type]
         _call(),
-        _settings("anthropic"),
+        _settings(),
+        _config("anthropic"),
     )
 
     assert analysis is None
@@ -249,7 +265,7 @@ def test_status_only_call_gets_placeholder_analysis_in_the_webhook() -> None:
         model_used=analysis_service.STATUS_CLASSIFIER_MODEL,
     )
 
-    block = build_outcome(_call(), None, analysis)["analysis"]
+    block = build_outcome(_call(), None, analysis, customer_id="hospital")["analysis"]
 
     assert block["summary"] == "Call ended with status: no-answer"
     assert block["urgency"] is None

@@ -1,4 +1,4 @@
-// Raw fetch helper — no auth headers. Used by api.ts, adminApi.ts, publicApi.ts.
+// Raw fetch helper — no auth headers. Used by api.ts and adminApi.ts.
 
 export class ApiError extends Error {
   status: number;

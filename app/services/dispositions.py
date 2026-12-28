@@ -84,14 +84,6 @@ def resolve_disposition(workflow_code: str, call_outcome: str) -> DispositionRes
     return _DEFAULT_DISPOSITION
 
 
-def is_mapped_outcome(call_outcome: str, workflow_code: str = _ANY_WORKFLOW) -> bool:
-    """Whether this outcome has an explicit disposition, rather than the default."""
-    return (workflow_code, call_outcome) in DISPOSITION_MAP or (
-        _ANY_WORKFLOW,
-        call_outcome,
-    ) in DISPOSITION_MAP
-
-
 # Temporary: pre-Kalaam coarse labels, served alongside the current ones.
 _LEGACY_DISPOSITION_MAP: dict[tuple[str, str], DispositionResult] = {
     (_ANY_WORKFLOW, "escalation"): DispositionResult("Escalation", None),

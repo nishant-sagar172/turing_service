@@ -21,14 +21,6 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-# Transient-transport retry budget. Applied to idempotent requests only; see
-# ``VoiceEngineClient.request``.
-_MAX_TRANSPORT_ATTEMPTS = 3
-# Documented maximum for the v2 executions endpoint; one page covers most batches.
-_EXECUTIONS_PAGE_SIZE = 1000
-_EXECUTIONS_MAX_PAGES = 100
-_RETRY_BACKOFF_S = 0.5
-
 
 def _form_value(value: Any) -> str:
     """Render a payload value for a multipart form part.
@@ -66,7 +58,21 @@ class VoiceEngineError(Exception):
 class VoiceEngineClient:
     """Async wrapper around the upstream voice engine's REST API."""
 
-    def __init__(self, api_key: str, base_url: str, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        timeout: float = 30.0,
+        *,
+        max_attempts: int = 3,
+        retry_delay: float = 0.5,
+        page_size: int = 1000,
+        max_pages: int = 100,
+    ) -> None:
+        self._max_attempts = max_attempts
+        self._retry_delay = retry_delay
+        self._page_size = page_size
+        self._max_pages = max_pages
         self._base_url = base_url.rstrip("/")
         # NOTE: no default Content-Type — httpx picks JSON vs multipart per call.
         self._client = httpx.AsyncClient(
@@ -102,7 +108,7 @@ class VoiceEngineClient:
         # received non-2xx is never retried (it is a real application error),
         # and non-GET verbs are never retried because a duplicate POST could
         # place a second patient call or create a second batch.
-        attempts = _MAX_TRANSPORT_ATTEMPTS if method.upper() == "GET" else 1
+        attempts = self._max_attempts if method.upper() == "GET" else 1
 
         for attempt in range(attempts):
             try:
@@ -119,7 +125,7 @@ class VoiceEngineClient:
                     raise VoiceEngineError(
                         f"Failed to reach voice engine at {self._base_url}{path}: {exc}"
                     ) from exc
-                await asyncio.sleep(_RETRY_BACKOFF_S * (2**attempt))
+                await asyncio.sleep(self._retry_delay * (2**attempt))
                 continue
 
             if response.is_error:
@@ -162,10 +168,6 @@ class VoiceEngineClient:
     async def make_call(self, payload: dict[str, Any]) -> Any:
         """POST /call — start (or schedule) a single outbound call."""
         return await self.request("POST", "/call", json=payload)
-
-    async def stop_call(self, execution_id: str) -> Any:
-        """POST /call/{execution_id}/stop — cancel a queued/scheduled call."""
-        return await self.request("POST", f"/call/{execution_id}/stop")
 
     async def get_execution(self, execution_id: str) -> Any:
         """GET /executions/{execution_id} — status/transcript/outcome of a call."""
@@ -214,10 +216,6 @@ class VoiceEngineClient:
             files=form,
         )
 
-    async def list_agent_batches(self, agent_id: str) -> Any:
-        """GET /batches/{agent_id}/all — all batches for an agent."""
-        return await self.request("GET", f"/batches/{agent_id}/all")
-
     async def get_batch(self, batch_id: str) -> Any:
         """GET /batches/{batch_id} — batch status/details."""
         return await self.request("GET", f"/batches/{batch_id}")
@@ -230,11 +228,11 @@ class VoiceEngineClient:
         unchanged.
         """
         items: list[Any] = []
-        for page in range(1, _EXECUTIONS_MAX_PAGES + 1):
+        for page in range(1, self._max_pages + 1):
             result = await self.request(
                 "GET",
                 f"/v2/batches/{batch_id}/executions",
-                params={"page_number": page, "page_size": _EXECUTIONS_PAGE_SIZE},
+                params={"page_number": page, "page_size": self._page_size},
             )
             if not isinstance(result, dict):
                 # Unexpected shape: hand back whatever v1-style body arrived.
@@ -257,7 +255,7 @@ class VoiceEngineClient:
         log.warning(
             "batch %s executions stopped at the %d-page cap",
             batch_id,
-            _EXECUTIONS_MAX_PAGES,
+            self._max_pages,
         )
         return items
 
