@@ -84,6 +84,7 @@ from app.services import (
 from app.services import claim_links as cl
 from app.services.analysis import analyze_call as _analyze_call
 from app.services.call_placement import place_call
+from app.services.refined_transcript import describe_refinement
 from app.services.store import get_call_by_voice_id
 from app.services.variables import resolve_variables
 
@@ -914,6 +915,10 @@ async def admin_get_call(
         )
     ).scalar_one_or_none()
 
+    refined_transcript, refined_status = describe_refinement(
+        call, await tenants.get_config(session, client_id)
+    )
+
     return CallDetail(
         call_id=call.voice_call_id,
         agent_id=call.agent_id,
@@ -931,6 +936,8 @@ async def admin_get_call(
         extracted_data=call.extracted_data,
         patient_ref=call.patient_ref,
         retry_count=call.retry_count,
+        refined_transcript=refined_transcript,
+        refined_transcript_status=refined_status,
     )
 
 

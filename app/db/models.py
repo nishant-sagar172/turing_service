@@ -9,11 +9,12 @@ cost). Every domain row is scoped to a ``client_id`` (tenant); the voice engine
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -310,6 +311,7 @@ class Call(TimestampMixin, Base):
     voice_call_id: Mapped[str | None] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     transcript: Mapped[str | None] = mapped_column(Text)
+    refined_transcript: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     recording_url: Mapped[str | None] = mapped_column(Text)
     extracted_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     cost: Mapped[float | None] = mapped_column(Float)
@@ -379,6 +381,20 @@ class CallAnalysis(TimestampMixin, Base):
     urgency: Mapped[str | None] = mapped_column(String(16), index=True)
     confidence: Mapped[float | None] = mapped_column(Float)
     symptoms_reported: Mapped[list[str] | None] = mapped_column(JSONB)
+    follow_up_date: Mapped[date | None] = mapped_column(Date)
+    appointment_date: Mapped[date | None] = mapped_column(Date)
+    appointment_time: Mapped[str | None] = mapped_column(String(5))
+    not_interested_reason: Mapped[str | None] = mapped_column(String(40))
+    do_not_call: Mapped[bool | None] = mapped_column(Boolean)
+    callback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    preferred_appointment_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    preferred_doctor: Mapped[str | None] = mapped_column(String(120))
+    reschedule_requested: Mapped[bool | None] = mapped_column(Boolean)
+    reschedule_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deceased_reported: Mapped[bool | None] = mapped_column(Boolean)
+    estimate_amount: Mapped[float | None] = mapped_column(Float)
     model_used: Mapped[str | None] = mapped_column(String(128))
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     raw_llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

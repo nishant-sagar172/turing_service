@@ -25,6 +25,7 @@ from app.db.models import Batch, Call
 from app.db.session import get_session_factory
 from app.services import outcome_notifier
 from app.services.analysis import run_analysis_for_call
+from app.services.refined_transcript import schedule_refinement
 from app.services.store import get_call_by_voice_id_global, upsert_call_from_execution
 from app.services.tenants import get_config
 
@@ -72,7 +73,15 @@ async def sync_execution(
 
 
 async def complete_call(call_id: uuid.UUID, settings: Settings) -> None:
+    """Analyse and notify a finished call, then refine its transcript."""
+    if await _analyse_and_notify(call_id, settings):
+        schedule_refinement(call_id)
+
+
+async def _analyse_and_notify(call_id: uuid.UUID, settings: Settings) -> bool:
     """Analyse a finished call, then send its outcome to the client's webhook.
+
+    Returns whether this caller completed the call.
 
     Safe to call from more than one path for the same call (webhook, poll,
     reconcile, batch sync): the outcome is claimed with a conditional UPDATE, so
@@ -97,7 +106,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> None:
                 # Another path already owns this call's notification, or the row
                 # is gone. Nothing to do.
                 await session.commit()
-                return
+                return False
 
             call = (
                 await session.execute(
@@ -108,7 +117,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> None:
             ).scalar_one_or_none()
             if call is None:
                 await session.commit()
-                return
+                return False
 
             config = await get_config(session, call.client_id)
             webhook_url = config.webhook_url if config else None
@@ -125,7 +134,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> None:
 
         if not webhook_url:
             logger.info("Call %s completed: no webhook configured", call_id)
-            return
+            return True
 
         forwarded = await outcome_notifier.forward_outcome(
             outcome,
@@ -140,6 +149,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> None:
                 )
                 await session.commit()
         logger.info("Call %s completed: forwarded=%s", call_id, forwarded)
+        return True
 
 
 async def notify_batch_status(
