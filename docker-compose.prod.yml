@@ -104,11 +104,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
-      # SQL Agent (optional — app starts without these)
-      SQL_AGENT_CONTROL_DB_URL: ${SQL_AGENT_CONTROL_DB_URL:-}
-      KALAAM_READONLY_DATABASE_URL: ${KALAAM_READONLY_DATABASE_URL:-}
       # Runtime
       ENVIRONMENT: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

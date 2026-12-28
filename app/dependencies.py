@@ -11,8 +11,6 @@ from fastapi import HTTPException, Request
 
 from app.auth import TenantContext
 from app.core.voice_engine import VoiceEngineClient
-from app.sql_agent.config import SqlAgentSettings
-from app.sql_agent.config import get_sql_agent_settings as _get_sql_agent_settings
 
 
 def get_voice_engine(request: Request) -> VoiceEngineClient:
@@ -41,7 +39,3 @@ def get_current_tenant(request: Request) -> TenantContext:
 def get_redis(request: Request) -> Any:
     """Return the process-wide async Redis client, or None when unconfigured."""
     return getattr(request.app.state, "redis", None)
-
-
-def get_sql_agent_settings() -> SqlAgentSettings:
-    return _get_sql_agent_settings()

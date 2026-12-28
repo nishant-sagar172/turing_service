@@ -177,13 +177,6 @@ def create_app() -> FastAPI:
     app.include_router(workflows.router, prefix="/v1")
     app.include_router(dates.router, prefix="/v1")
 
-    try:
-        from app.routers import sql_agent
-
-        app.include_router(sql_agent.router, prefix="/v1")
-    except Exception:
-        logger.info("SQL Builder Agent disabled (dependencies not configured)")
-
     return app
 
 

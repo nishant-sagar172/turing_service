@@ -17,7 +17,6 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.voice_engine import VoiceEngineError
-from app.sql_agent.llm import LLMError
 
 logger = logging.getLogger("turing.errors")
 
@@ -41,16 +40,6 @@ def envelope(
 
 
 def register_error_handlers(app: FastAPI) -> None:
-    @app.exception_handler(LLMError)
-    async def _llm_error(request: Request, exc: LLMError) -> JSONResponse:
-        return envelope(
-            request,
-            status_code=502,
-            error="llm_error",
-            message=str(exc),
-            detail={"provider": exc.provider},
-        )
-
     @app.exception_handler(VoiceEngineError)
     async def _voice_engine_error(
         request: Request, exc: VoiceEngineError

@@ -12,13 +12,6 @@ webhook.
 - **Auth:** shared `X-API-Key` header on all business endpoints
 - **API version prefix:** `/v1`
 
-Also hosted in this repo (operationally independent of the voice service):
-**SQL Builder Agent** (`app/sql_agent/`, in development) — a natural-language-to-SQL
-agent targeting Kalaam's Postgres. See
-[docs/SQL Builder Agent - Implementation.md](docs/SQL%20Builder%20Agent%20-%20Implementation.md)
-for the plan and [docs/kalaam-db-schema.md](docs/kalaam-db-schema.md) for the full
-introspected schema of the target DB (exactly what gets fed to its metadata/embeddings).
-
 ---
 
 ## 1. What it does
