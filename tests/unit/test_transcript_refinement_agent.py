@@ -10,7 +10,7 @@ import pytest
 from app.transcript_agent import agent
 from app.transcript_agent.config import TranscriptAgentSettings
 from app.transcript_agent.languages import LANGUAGES
-from app.transcript_agent.prompts import SYSTEM_PROMPT
+from app.transcript_agent.prompts import REFINE_TRANSCRIPT
 from app.transcript_agent.schemas import RefinedTurn, RefinedTurns
 from app.transcript_agent.turns import Turn, split_turns
 
@@ -128,7 +128,9 @@ async def test_lines_keep_order_speaker_and_original_even_if_answer_is_reordered
         (KANNADA[4], ENGLISH[4]),
     ]
     assert "Kannada" in model.messages[0][1]
-    assert [item["number"] for item in json.loads(model.messages[1][1])] == [1, 2, 4]
+    assert [
+        item["number"] for item in json.loads(model.messages[1][1].splitlines()[-1])
+    ] == [1, 2, 4]
 
 
 @pytest.mark.asyncio
@@ -140,7 +142,7 @@ async def test_instructions_inside_a_turn_reach_the_model_as_unchanged_data(
 
     lines = await agent.refine_turns([Turn("patient", text)], "kn", SETTINGS)
 
-    assert json.loads(model.messages[1][1]) == [
+    assert json.loads(model.messages[1][1].splitlines()[-1]) == [
         {"number": 1, "speaker": "patient", "text": text}
     ]
     assert text not in model.messages[0][1]
@@ -337,6 +339,6 @@ async def test_stray_letter_missing_from_the_script_is_rejected(
 
 def test_prompt_is_filled_in_for_every_language() -> None:
     for name in LANGUAGES.values():
-        prompt = SYSTEM_PROMPT.format(language=name)
+        prompt = REFINE_TRANSCRIPT.system_prompt.format(language=name)
         assert f"completely in {name}" in prompt
         assert "{" not in prompt
