@@ -408,7 +408,7 @@ corrected and every turn is translated into that language and into English.
 | Status | Meaning |
 |---|---|
 | `ready` | `refined_transcript` holds the lines (kept even if the language is later cleared) |
-| `pending` | Not ready yet; turing retries for calls created in the last 24 hours |
+| `pending` | Not ready yet; turing retries, at least 5 minutes after a failure, while the call was last updated in the last 24 hours and placed in the last 7 days |
 | `failed` | All 3 attempts were used without a result |
 | `off` | Nothing is expected: no language set, call not answered, no transcript, or an older call |
 

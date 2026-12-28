@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -204,6 +204,10 @@ async def get_call(
     if from_number is None and call.batch_id is not None:
         await session.refresh(call, attribute_names=["batch"])
         from_number = call.batch.from_number if call.batch else None
+
+    # A sync in this request expires it, and async sessions cannot lazy-load.
+    if "updated_at" in inspect(call).expired_attributes:
+        await session.refresh(call, attribute_names=["updated_at"])
 
     refined_transcript, refined_status = describe_refinement(
         call, await get_config(session, tenant.client_id)

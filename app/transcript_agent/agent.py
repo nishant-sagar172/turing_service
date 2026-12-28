@@ -23,17 +23,23 @@ class RefinementError(RuntimeError):
 
 
 _LATIN_SCRIPT = "LATIN"
-# Letters used inside medical terms, as in "50 µg" and "β-blocker".
-_MEDICAL_SCRIPTS = ("GREEK", "MICRO SIGN")
+# Letters used inside medical terms, as in "50 µg", "β-blocker" and "101ºF".
+_MEDICAL_SCRIPTS = (
+    "GREEK",
+    "MICRO SIGN",
+    "MASCULINE ORDINAL",
+    "FEMININE ORDINAL",
+)
 # East Asian widths of CJK and ideographic punctuation such as "。".
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
 
 _ENGLISH_MARKERS = frozenset(
-    "a am and are for have i in is it no not of ok okay on the to we will yes you "
+    "a am and are can for from good have hello i in is it madam morning my no not "
+    "of ok okay on please sir thank thanks that the this to we what will yes you "
     "your".split()
 )
 _MIN_WORDS_TO_JUDGE = 20
-_MIN_MARKER_SHARE = 0.12
+_MIN_MARKER_SHARE = 0.2
 
 
 @lru_cache
