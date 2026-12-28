@@ -13,7 +13,7 @@ from langchain_core.language_models import BaseChatModel
 
 from app.transcript_agent.config import TranscriptAgentSettings
 from app.transcript_agent.languages import LANGUAGES, SCRIPTS
-from app.transcript_agent.prompts import SYSTEM_PROMPT
+from app.transcript_agent.prompts import REFINE_TRANSCRIPT
 from app.transcript_agent.schemas import RefinedLine, RefinedTurns
 from app.transcript_agent.turns import Turn
 
@@ -32,6 +32,12 @@ _MEDICAL_SCRIPTS = (
 )
 # East Asian widths of CJK and ideographic punctuation such as "。".
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
+
+# Devanagari to Malayalam, 128 code points each.
+_INDIC_BLOCKS = range(0x0900, 0x0D80)
+_INDIC_BLOCK_MASK = 0x7F
+_SHARED_DANDAS = "\u0964\u0965"
+_MAX_STRAY_SHARE = 0.1
 
 _ENGLISH_MARKERS = frozenset(
     "a am and are can for from good have hello i in is it madam morning my no not "
@@ -55,6 +61,24 @@ def _chat_model(
         thinking_level=thinking_level,
     )
     return model
+
+
+def _without_stray_letters(text: str, script: str) -> str:
+    """Swap stray letters of another Indian script for the same letter in ``script``.
+
+    The model sometimes slips a look-alike letter from the original into a word.
+    Unicode keeps the same letter at the same place in every Indian script block.
+    Text with more than a few such letters is in the wrong language: left as is.
+    """
+    block = ord(unicodedata.lookup(f"{script} LETTER KA")) & ~_INDIC_BLOCK_MASK
+    indic = [c for c in text if ord(c) in _INDIC_BLOCKS and c not in _SHARED_DANDAS]
+    stray = {c for c in indic if ord(c) & ~_INDIC_BLOCK_MASK != block}
+    if sum(c in stray for c in indic) > len(indic) * _MAX_STRAY_SHARE:
+        return text
+    swaps = {c: chr(block | (ord(c) & _INDIC_BLOCK_MASK)) for c in stray}
+    return "".join(
+        swaps[c] if c in swaps and swaps[c].isprintable() else c for c in text
+    )
 
 
 def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
@@ -97,12 +121,14 @@ async def refine_turns(
         settings.transcript_agent_timeout_seconds,
         settings.transcript_agent_thinking_level,
     )
+    language_name = LANGUAGES[language]
+    system_prompt = REFINE_TRANSCRIPT.system_prompt.format(language=language_name)
+    user_prompt = REFINE_TRANSCRIPT.user_prompt.format(
+        language=language_name, turns=json.dumps(payload, ensure_ascii=False)
+    )
     async with asyncio.timeout(settings.transcript_agent_timeout_seconds):
         result = await model.with_structured_output(RefinedTurns).ainvoke(
-            [
-                ("system", SYSTEM_PROMPT.format(language=LANGUAGES[language])),
-                ("human", json.dumps(payload, ensure_ascii=False)),
-            ]
+            [("system", system_prompt), ("human", user_prompt)]
         )
 
     if not isinstance(result, RefinedTurns):
@@ -114,7 +140,9 @@ async def refine_turns(
         not turn.regional.strip() or not turn.english.strip() for turn in result.turns
     ):
         raise RefinementError("empty line")
-    regional_scripts = (SCRIPTS[language], _LATIN_SCRIPT)
+    for turn in result.turns:
+        turn.regional = _without_stray_letters(turn.regional, SCRIPTS[language])
+    regional_scripts = (SCRIPTS[language],)
     if not all(
         _is_written_in(turn.regional, regional_scripts)
         and _is_written_in(turn.english, (_LATIN_SCRIPT,))

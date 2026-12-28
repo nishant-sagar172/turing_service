@@ -99,7 +99,7 @@ class _Model:
         return RefinedTurns(
             turns=[
                 RefinedTurn(number=turn["number"], regional=REGIONAL, english="Okay")
-                for turn in json.loads(messages[1][1])
+                for turn in json.loads(messages[1][1].splitlines()[-1])
             ]
         )
 
@@ -491,4 +491,35 @@ async def test_call_is_refined_even_when_delivery_fails(
     await asyncio.gather(*await completion.complete())
 
     assert world.call.notified_at is None
+    assert world.status() == "ready"
+
+
+@pytest.mark.asyncio
+async def test_rejected_answers_are_asked_again_at_once_up_to_three_times(
+    world: _World,
+) -> None:
+    world.model.answer = RefinedTurns(turns=[])
+
+    await world.refine()
+    await world.refine()
+
+    assert world.model.requests == 3
+    assert world.status() == "failed"
+
+
+@pytest.mark.asyncio
+async def test_good_answer_after_a_rejected_one_is_saved(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_well = world.model.ainvoke
+
+    async def bad_then_good(messages: list[tuple[str, str]]) -> RefinedTurns:
+        answer = await answer_well(messages)
+        return RefinedTurns(turns=[]) if world.model.requests == 1 else answer
+
+    monkeypatch.setattr(world.model, "ainvoke", bad_then_good)
+
+    await world.refine()
+
+    assert world.model.requests == 2
     assert world.status() == "ready"
