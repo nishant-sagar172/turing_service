@@ -3,8 +3,9 @@
 ``calls.refined_transcript`` holds ``{language, attempts, model, refined_at,
 failed_at, lines}``. An attempt is claimed with a conditional UPDATE on
 ``attempts`` before the model is called, and ``refined_at`` marks it as running.
-A failed attempt clears ``refined_at`` and sets ``failed_at``, which delays the
-next one; one lost to a crash keeps ``refined_at`` until the claim expires.
+A failed attempt clears ``refined_at``. A failed request also sets ``failed_at``,
+which delays the next one, while a rejected answer is asked again at once.
+An attempt lost to a crash keeps ``refined_at`` until the claim expires.
 Empty ``lines`` mark a transcript with nothing to translate. Writes keep
 ``updated_at``, which call analysis reads as the time the call ended.
 """
@@ -187,8 +188,11 @@ async def _refine(call_id: uuid.UUID) -> None:
         return
     try:
         lines = await refine_turns(claim.turns, claim.language, settings)
-    except Exception:
-        failed = _stored_value(claim, settings, failed_at=datetime.now(timezone.utc))
+    except Exception as exc:
+        # A bad answer can be asked again at once; an outage needs the cool-down.
+        is_bad_answer = isinstance(exc, RefinementError)
+        failed_at = None if is_bad_answer else datetime.now(timezone.utc)
+        failed = _stored_value(claim, settings, failed_at=failed_at)
         await _save_attempt(call_id, claim, failed)
         if claim.attempts >= MAX_ATTEMPTS:
             logger.warning(
@@ -213,10 +217,15 @@ async def refine_call(call_id: uuid.UUID) -> None:
     """Refine one call's transcript if it still needs it. Never raises."""
     try:
         async with _semaphore:
-            await _refine(call_id)
-    except RefinementError as exc:
-        # Its reasons are fixed strings, safe to log.
-        logger.warning("Transcript refinement failed for call %s: %s", call_id, exc)
+            for _ in range(MAX_ATTEMPTS):
+                try:
+                    await _refine(call_id)
+                    return
+                except RefinementError as exc:
+                    # Its reasons are fixed strings, safe to log.
+                    logger.warning(
+                        "Transcript refinement failed for call %s: %s", call_id, exc
+                    )
     except Exception as exc:
         # The message may quote the transcript, so only the type is logged.
         logger.warning(
