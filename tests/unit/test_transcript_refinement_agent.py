@@ -202,6 +202,7 @@ async def test_each_language_accepts_its_own_script(
         {"english": "Café, naïve"},
         {"english": "Cafe\u0301"},
         {"regional": "50 µg", "english": "50 μg"},
+        {"regional": "101ºF β-blocker", "english": "101ºF, 2ª dose of a β-blocker"},
     ],
     ids=[
         "punctuation-digits-rupee",
@@ -211,6 +212,7 @@ async def test_each_language_accepts_its_own_script(
         "accented-latin",
         "combining-mark",
         "micro-sign-units",
+        "greek-and-ordinals",
     ],
 )
 @pytest.mark.asyncio
@@ -252,3 +254,50 @@ async def test_text_in_the_wrong_script_is_rejected(
 
     with pytest.raises(agent.RefinementError):
         await agent.refine_turns([Turn("agent", "hello")], language, SETTINGS)
+
+
+ROMANISED = {
+    "hindi": (
+        "namaste main aspatal se bol rahi hoon aapka aaj doctor sahab ke saath "
+        "appointment hai kya aap aa payenge nahi toh kal aa jaiye dhanyavaad"
+    ),
+    "kannada": (
+        "namaskara naanu aspatreyinda maatanaaduttiddene nimage ivattu vaidyara "
+        "bheti ide neevu barutteera illa andre naale banni dhanyavadagalu matte "
+        "sigona hogi banni"
+    ),
+}
+
+
+@pytest.mark.parametrize("english", ROMANISED.values(), ids=ROMANISED.keys())
+@pytest.mark.asyncio
+async def test_romanised_speech_is_rejected_as_english(
+    monkeypatch: pytest.MonkeyPatch, english: str
+) -> None:
+    _stub_model(monkeypatch, _answer_ending(english=english))
+
+    with pytest.raises(agent.RefinementError, match="not English"):
+        await agent.refine_turns(TURNS, "kn", SETTINGS)
+
+
+@pytest.mark.parametrize(
+    "english",
+    [
+        "Haan ji. Theek hai.",
+        "Ramesh Kumar, Indiranagar. Metformin 500.",
+        "Hello sir, this is Asha calling from the hospital. You have an "
+        "appointment with the doctor today. Can you come? Yes, okay, thank you.",
+        "Doctor visit tomorrow morning at ten. Bring reports. Fasting required "
+        "for sugar test. Okay madam. Fine. Yes. No problem. Thank you.",
+    ],
+    ids=["short-romanised", "names-and-medicine", "sentences", "telegraphic"],
+)
+@pytest.mark.asyncio
+async def test_genuine_phone_english_and_short_text_pass(
+    monkeypatch: pytest.MonkeyPatch, english: str
+) -> None:
+    _stub_model(monkeypatch, RefinedTurns(turns=[_turn(1, english=english)]))
+
+    lines = await agent.refine_turns([Turn("agent", "hello")], "kn", SETTINGS)
+
+    assert lines[0].english == english

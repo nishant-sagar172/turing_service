@@ -82,6 +82,7 @@ class _Model:
         self.sessions_open_during_request: list[int] = []
         self.error: Exception | None = None
         self.release: asyncio.Event | None = None
+        self.answer: RefinedTurns | None = None
 
     def with_structured_output(self, *_args: Any, **_kwargs: Any) -> _Model:
         return self
@@ -93,6 +94,8 @@ class _Model:
             await self.release.wait()
         if self.error:
             raise self.error
+        if self.answer:
+            return self.answer
         return RefinedTurns(
             turns=[
                 RefinedTurn(number=turn["number"], regional=REGIONAL, english="Okay")
@@ -250,6 +253,13 @@ async def test_call_with_nothing_to_translate_makes_no_request(
     assert world.status() == "off"
 
 
+def _end_cooldown(world: _World) -> None:
+    stored = world.call.refined_transcript
+    assert stored is not None
+    failed_at = datetime.now(timezone.utc) - timedelta(minutes=6)
+    world.call.refined_transcript = {**stored, "failed_at": failed_at.isoformat()}
+
+
 @pytest.mark.asyncio
 async def test_failures_stop_after_three_attempts_and_store_no_lines(
     world: _World, caplog: pytest.LogCaptureFixture
@@ -262,7 +272,9 @@ async def test_failures_stop_after_three_attempts_and_store_no_lines(
             await world.refine()
             stored = world.call.refined_transcript
             assert stored is not None
+            assert stored["failed_at"]
             seen.append((stored["attempts"], stored["lines"], world.status()))
+            _end_cooldown(world)
 
     assert seen == [
         (1, None, "pending"),
@@ -272,7 +284,20 @@ async def test_failures_stop_after_three_attempts_and_store_no_lines(
         (3, None, "failed"),
     ]
     assert world.model.requests == 3
+    assert "RuntimeError" in caplog.text
     assert "नमस्ते" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failure_blocks_the_next_attempt_for_five_minutes(
+    world: _World,
+) -> None:
+    world.model.error = TimeoutError()
+    await world.refine()
+    await world.refine()
+
+    assert world.model.requests == 1
+    assert world.status() == "pending"
 
 
 @pytest.mark.asyncio
@@ -280,10 +305,38 @@ async def test_retry_after_a_failure_can_succeed(world: _World) -> None:
     world.model.error = TimeoutError()
     await world.refine()
     world.model.error = None
+    _end_cooldown(world)
 
     await world.refine()
 
+    assert world.model.requests == 2
     assert world.status() == "ready"
+
+
+@pytest.mark.asyncio
+async def test_rejected_answer_logs_the_reason(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.model.answer = RefinedTurns(turns=[])
+
+    await world.refine()
+
+    assert "turn numbers do not match" in caplog.text
+    assert "नमस्ते" not in caplog.text
+
+
+@pytest.mark.parametrize("transcript", ["no speaker here", "user:\nassistant:"])
+@pytest.mark.asyncio
+async def test_transcript_without_spoken_turns_is_marked_as_nothing_to_do(
+    world: _World, transcript: str
+) -> None:
+    world.call.transcript = transcript
+
+    await world.refine()
+
+    assert world.call.refined_transcript == {"lines": []}
+    assert world.model.requests == 0
+    assert world.status() == "off"
 
 
 def _claim(age: timedelta, attempts: int = 1) -> dict[str, Any]:
@@ -318,16 +371,21 @@ def test_last_attempt_still_running_is_not_yet_failed(world: _World) -> None:
 
 
 @pytest.mark.parametrize(
-    ("age", "expected"),
+    ("created", "updated", "expected"),
     [
-        (timedelta(hours=23, minutes=59), "pending"),
-        (timedelta(hours=24, minutes=1), "off"),
+        (timedelta(hours=23), timedelta(hours=23, minutes=59), "pending"),
+        (timedelta(hours=25), timedelta(hours=24, minutes=1), "off"),
+        (timedelta(days=3), timedelta(), "pending"),
+        (timedelta(days=6, hours=23), timedelta(), "pending"),
+        (timedelta(days=8), timedelta(), "off"),
     ],
 )
 def test_pending_only_inside_the_recovery_window(
-    world: _World, age: timedelta, expected: str
+    world: _World, created: timedelta, updated: timedelta, expected: str
 ) -> None:
-    world.call.created_at = datetime.now(timezone.utc) - age
+    now = datetime.now(timezone.utc)
+    world.call.created_at = now - created
+    world.call.updated_at = now - updated
 
     assert world.status() == expected
 
