@@ -311,6 +311,7 @@ class Call(TimestampMixin, Base):
     voice_call_id: Mapped[str | None] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     transcript: Mapped[str | None] = mapped_column(Text)
+    refined_transcript: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     recording_url: Mapped[str | None] = mapped_column(Text)
     extracted_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     cost: Mapped[float | None] = mapped_column(Float)
