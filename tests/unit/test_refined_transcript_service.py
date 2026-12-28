@@ -99,7 +99,7 @@ class _Model:
         return RefinedTurns(
             turns=[
                 RefinedTurn(number=turn["number"], regional=REGIONAL, english="Okay")
-                for turn in json.loads(messages[1][1])
+                for turn in json.loads(messages[1][1].splitlines()[-1])
             ]
         )
 

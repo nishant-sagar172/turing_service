@@ -13,7 +13,7 @@ from langchain_core.language_models import BaseChatModel
 
 from app.transcript_agent.config import TranscriptAgentSettings
 from app.transcript_agent.languages import LANGUAGES, SCRIPTS
-from app.transcript_agent.prompts import SYSTEM_PROMPT
+from app.transcript_agent.prompts import REFINE_TRANSCRIPT
 from app.transcript_agent.schemas import RefinedLine, RefinedTurns
 from app.transcript_agent.turns import Turn
 
@@ -121,12 +121,14 @@ async def refine_turns(
         settings.transcript_agent_timeout_seconds,
         settings.transcript_agent_thinking_level,
     )
+    language_name = LANGUAGES[language]
+    system_prompt = REFINE_TRANSCRIPT.system_prompt.format(language=language_name)
+    user_prompt = REFINE_TRANSCRIPT.user_prompt.format(
+        language=language_name, turns=json.dumps(payload, ensure_ascii=False)
+    )
     async with asyncio.timeout(settings.transcript_agent_timeout_seconds):
         result = await model.with_structured_output(RefinedTurns).ainvoke(
-            [
-                ("system", SYSTEM_PROMPT.format(language=LANGUAGES[language])),
-                ("human", json.dumps(payload, ensure_ascii=False)),
-            ]
+            [("system", system_prompt), ("human", user_prompt)]
         )
 
     if not isinstance(result, RefinedTurns):
