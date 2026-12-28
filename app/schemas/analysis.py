@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -13,6 +13,7 @@ from app.services.dispositions import (
     resolve_legacy_disposition,
     resolve_legacy_outcome,
 )
+from app.transcript_agent.schemas import RefinedLine
 
 if TYPE_CHECKING:
     from app.db.models import CallAnalysis
@@ -104,11 +105,22 @@ class CallListItem(BaseModel):
     analysis: CallAnalysisResult | None
 
 
+RefinedTranscriptStatus = Literal["off", "pending", "ready", "failed"]
+
+
+class RefinedTranscript(BaseModel):
+    language: str
+    language_name: str
+    lines: list[RefinedLine]
+
+
 class CallDetail(CallListItem):
     transcript: str | None
     extracted_data: dict[str, Any] | None
     patient_ref: str | None
     retry_count: int | None
+    refined_transcript: RefinedTranscript | None = None
+    refined_transcript_status: RefinedTranscriptStatus = "off"
 
 
 class CallListResponse(BaseModel):

@@ -34,9 +34,7 @@ async def refine_turns(
 ) -> list[RefinedLine]:
     """Return one line per turn. Turns without text are not sent to the model."""
     spoken = {
-        number: turn
-        for number, turn in enumerate(turns, start=1)
-        if turn.text.strip()
+        number: turn for number, turn in enumerate(turns, start=1) if turn.text.strip()
     }
     payload = [
         {"number": number, "speaker": turn.speaker, "text": turn.text}
