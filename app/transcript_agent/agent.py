@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import unicodedata
 from functools import lru_cache
 
@@ -22,10 +23,17 @@ class RefinementError(RuntimeError):
 
 
 _LATIN_SCRIPT = "LATIN"
-# Micro sign and Greek mu, as in "50 µg".
-_UNIT_LETTERS = frozenset("\u00b5\u03bc")
+# Letters used inside medical terms, as in "50 µg" and "β-blocker".
+_MEDICAL_SCRIPTS = ("GREEK", "MICRO SIGN")
 # East Asian widths of CJK and ideographic punctuation such as "。".
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
+
+_ENGLISH_MARKERS = frozenset(
+    "a am and are for have i in is it no not of ok okay on the to we will yes you "
+    "your".split()
+)
+_MIN_WORDS_TO_JUDGE = 20
+_MIN_MARKER_SHARE = 0.12
 
 
 @lru_cache
@@ -46,10 +54,8 @@ def _chat_model(
 def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
     """Whether every letter is in one of the scripts and no punctuation is CJK."""
     for char in text:
-        if char in _UNIT_LETTERS:
-            continue
         if char.isalpha():
-            if not unicodedata.name(char, "").startswith(scripts):
+            if not unicodedata.name(char, "").startswith(scripts + _MEDICAL_SCRIPTS):
                 return False
         elif (
             unicodedata.category(char).startswith("P")
@@ -57,6 +63,15 @@ def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
         ):
             return False
     return True
+
+
+def _reads_as_english(text: str) -> bool:
+    """False for another language spelled in Latin letters; short text passes."""
+    words = re.findall(r"[a-z]+", text.lower())
+    if len(words) < _MIN_WORDS_TO_JUDGE:
+        return True
+    markers = sum(word in _ENGLISH_MARKERS for word in words)
+    return markers / len(words) >= _MIN_MARKER_SHARE
 
 
 async def refine_turns(
@@ -100,6 +115,8 @@ async def refine_turns(
         for turn in result.turns
     ):
         raise RefinementError("wrong script")
+    if not _reads_as_english(" ".join(turn.english for turn in result.turns)):
+        raise RefinementError("english is not English")
 
     return [
         RefinedLine(
