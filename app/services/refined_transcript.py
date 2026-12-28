@@ -41,8 +41,9 @@ MAX_ATTEMPTS = 3
 _RECOVERY_WINDOW = timedelta(hours=24)
 _MAX_CALLS_PER_PASS = 50
 _CLAIM_GRACE = timedelta(seconds=60)
+_MAX_CONCURRENT = 3
 
-_semaphore = asyncio.Semaphore(3)
+_semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
 _tasks: set[asyncio.Task[None]] = set()
 
 
