@@ -82,6 +82,12 @@ class CallDetail(CallListItem):
     retry_count: int | None
 
 
+class CallRecordingLink(BaseModel):
+    """A temporary link that plays without credentials."""
+
+    url: str
+
+
 class CallListResponse(BaseModel):
     items: list[CallListItem]
     total: int

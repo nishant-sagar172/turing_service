@@ -171,6 +171,23 @@ class VoiceEngineClient:
         """GET /executions/{execution_id} — status/transcript/outcome of a call."""
         return await self.request("GET", f"/executions/{execution_id}")
 
+    async def get_recording_link(self, recording_url: str) -> str:
+        """Exchange a stored recording URL for the engine's temporary public link."""
+        url = httpx.URL(recording_url)
+        if url.host != httpx.URL(self._base_url).host or url.scheme != "https":
+            raise VoiceEngineError("Recording is not hosted by the voice engine")
+        try:
+            response = await self._client.get(url, follow_redirects=False)
+        except httpx.RequestError as exc:
+            raise VoiceEngineError(f"Failed to reach voice engine: {exc}") from exc
+        link = response.headers.get("location")
+        if not response.is_redirect or not link:
+            raise VoiceEngineError(
+                "Voice engine did not return a recording link",
+                status_code=response.status_code if response.is_error else None,
+            )
+        return link
+
     async def create_batch(
         self,
         *,
