@@ -5,6 +5,7 @@ Revises: 0020_analysis_dates
 Create Date: 2026-12-16
 
 """
+
 from alembic import op
 import sqlalchemy as sa
 

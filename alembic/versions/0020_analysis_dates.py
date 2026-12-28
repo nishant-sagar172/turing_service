@@ -5,6 +5,7 @@ Revises: 0019_kalaam_dispositions
 Create Date: 2026-12-15
 
 """
+
 from alembic import op
 import sqlalchemy as sa
 
