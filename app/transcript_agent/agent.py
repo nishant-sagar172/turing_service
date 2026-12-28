@@ -33,6 +33,12 @@ _MEDICAL_SCRIPTS = (
 # East Asian widths of CJK and ideographic punctuation such as "。".
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
 
+# Devanagari to Malayalam, 128 code points each.
+_INDIC_BLOCKS = range(0x0900, 0x0D80)
+_INDIC_BLOCK_MASK = 0x7F
+_SHARED_DANDAS = "\u0964\u0965"
+_MAX_STRAY_SHARE = 0.1
+
 _ENGLISH_MARKERS = frozenset(
     "a am and are can for from good have hello i in is it madam morning my no not "
     "of ok okay on please sir thank thanks that the this to we what will yes you "
@@ -55,6 +61,24 @@ def _chat_model(
         thinking_level=thinking_level,
     )
     return model
+
+
+def _without_stray_letters(text: str, script: str) -> str:
+    """Swap stray letters of another Indian script for the same letter in ``script``.
+
+    The model sometimes slips a look-alike letter from the original into a word.
+    Unicode keeps the same letter at the same place in every Indian script block.
+    Text with more than a few such letters is in the wrong language: left as is.
+    """
+    block = ord(unicodedata.lookup(f"{script} LETTER KA")) & ~_INDIC_BLOCK_MASK
+    indic = [c for c in text if ord(c) in _INDIC_BLOCKS and c not in _SHARED_DANDAS]
+    stray = {c for c in indic if ord(c) & ~_INDIC_BLOCK_MASK != block}
+    if sum(c in stray for c in indic) > len(indic) * _MAX_STRAY_SHARE:
+        return text
+    swaps = {c: chr(block | (ord(c) & _INDIC_BLOCK_MASK)) for c in stray}
+    return "".join(
+        swaps[c] if c in swaps and swaps[c].isprintable() else c for c in text
+    )
 
 
 def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
@@ -114,7 +138,9 @@ async def refine_turns(
         not turn.regional.strip() or not turn.english.strip() for turn in result.turns
     ):
         raise RefinementError("empty line")
-    regional_scripts = (SCRIPTS[language], _LATIN_SCRIPT)
+    for turn in result.turns:
+        turn.regional = _without_stray_letters(turn.regional, SCRIPTS[language])
+    regional_scripts = (SCRIPTS[language],)
     if not all(
         _is_written_in(turn.regional, regional_scripts)
         and _is_written_in(turn.english, (_LATIN_SCRIPT,))

@@ -9,6 +9,8 @@ import pytest
 
 from app.transcript_agent import agent
 from app.transcript_agent.config import TranscriptAgentSettings
+from app.transcript_agent.languages import LANGUAGES
+from app.transcript_agent.prompts import SYSTEM_PROMPT
 from app.transcript_agent.schemas import RefinedTurn, RefinedTurns
 from app.transcript_agent.turns import Turn, split_turns
 
@@ -195,19 +197,17 @@ async def test_each_language_accepts_its_own_script(
 @pytest.mark.parametrize(
     "last",
     [
-        {"regional": "ಡಾ. Rao, BP 120/80 mg - ₹500 (10:30)?!"},
+        {"regional": "ಡಾ. ರಾವ್, ಬಿಪಿ 120/80 - ₹500 (10:30)?!"},
         {"regional": "ರಾಕ್‌ಸ್ಟಾರ್ ಕ್‍ಷ"},
-        {"regional": "OK"},
         {"english": 'Dr. Rao\'s fee is ₹500, at 10:30 - "okay"?'},
         {"english": "Café, naïve"},
         {"english": "Cafe\u0301"},
-        {"regional": "50 µg", "english": "50 μg"},
-        {"regional": "101ºF β-blocker", "english": "101ºF, 2ª dose of a β-blocker"},
+        {"regional": "50 µ", "english": "50 μg"},
+        {"regional": "101º β-ಬ್ಲಾಕರ್", "english": "101ºF, 2ª dose of a β-blocker"},
     ],
     ids=[
         "punctuation-digits-rupee",
         "zero-width-joiners",
-        "latin-regional",
         "english-punctuation",
         "accented-latin",
         "combining-mark",
@@ -230,6 +230,9 @@ async def test_ordinary_characters_are_accepted(
 @pytest.mark.parametrize(
     ("language", "regional", "english"),
     [
+        ("kn", "Yes.", "Yes."),
+        ("kn", "ಈ call quality ಗೋಸ್ಕರ record ಆಗುತ್ತೆ", "This call is recorded"),
+        ("hi", "यह call record होगी", "This call is recorded"),
         ("kn", "धन्यवाद", "Thank you"),
         ("kn", "ಧನ್ಯವಾದ 谢谢", "Thank you"),
         ("hi", "ಧನ್ಯವಾದ", "Thank you"),
@@ -301,3 +304,39 @@ async def test_genuine_phone_english_and_short_text_pass(
     lines = await agent.refine_turns([Turn("agent", "hello")], "kn", SETTINGS)
 
     assert lines[0].english == english
+
+
+@pytest.mark.parametrize(
+    ("language", "answer", "expected"),
+    [
+        ("te", "ఏది చేయించుకునే ముಂಚె మా బృందం చెబుతుంది", "ఏది చేయించుకునే ముంచె మా బృందం చెబుతుంది"),
+        ("hi", "मैं कल सुबह दस बजे आऊಂगा।", "मैं कल सुबह दस बजे आऊंगा।"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stray_letter_of_another_indian_script_is_repaired(
+    monkeypatch: pytest.MonkeyPatch, language: str, answer: str, expected: str
+) -> None:
+    _stub_model(monkeypatch, RefinedTurns(turns=[_turn(1, regional=answer)]))
+
+    lines = await agent.refine_turns([Turn("agent", "hello")], language, SETTINGS)
+
+    assert lines[0].regional == expected
+
+
+@pytest.mark.asyncio
+async def test_stray_letter_missing_from_the_script_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = RefinedTurns(turns=[_turn(1, regional="நான் நாளை காலை வருகிறேன் ಘ")])
+    _stub_model(monkeypatch, answer)
+
+    with pytest.raises(agent.RefinementError):
+        await agent.refine_turns([Turn("agent", "hello")], "ta", SETTINGS)
+
+
+def test_prompt_is_filled_in_for_every_language() -> None:
+    for name in LANGUAGES.values():
+        prompt = SYSTEM_PROMPT.format(language=name)
+        assert f"completely in {name}" in prompt
+        assert "{" not in prompt
