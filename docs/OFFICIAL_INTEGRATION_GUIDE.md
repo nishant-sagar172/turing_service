@@ -399,6 +399,36 @@ IST; values in the past or more than 366 days ahead are dropped.
 | `deceased_reported` | boolean | A relative clearly said the patient has passed away (`false` otherwise) |
 | `estimate_amount` | number | A cost or estimate figure the person stated; never computed |
 
+The call details also carry the refined transcript, for clients that set a
+transcript language (§13). After an answered call, speech-to-text mistakes are
+corrected and every turn is translated into that language and into English.
+
+`refined_transcript_status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `ready` | `refined_transcript` holds the lines (kept even if the language is later cleared) |
+| `pending` | Not ready yet; turing retries for calls created in the last 24 hours |
+| `failed` | All 3 attempts were used without a result |
+| `off` | Nothing is expected: no language set, call not answered, no transcript, or an older call |
+
+`refined_transcript` is `null` unless the status is `ready`. `lines` follow the
+turns of `transcript`, in order; `speaker` is `agent` or `patient`. A turn with
+no text has empty `regional` and `english`.
+
+```json
+{
+  "refined_transcript_status": "ready",
+  "refined_transcript": {
+    "language": "kn",
+    "language_name": "Kannada",
+    "lines": [
+      {"speaker": "agent", "original": "...", "regional": "...", "english": "..."}
+    ]
+  }
+}
+```
+
 ### `POST /v1/calls/{execution_id}/stop` — stop in-flight call
 
 ### `POST /v1/calls/{execution_id}/analyze` — run LLM analysis
@@ -719,6 +749,8 @@ curl -X DELETE https://turing.docstribe.com/v1/batches/b_abc123 -H "X-API-Key: $
 | POST | `/v1/portal/lookup` | None | Portal login via name+email |
 | GET | `/v1/me` | Key | Your client profile |
 | GET | `/v1/me/config` | Key | Your webhook & default config |
+| GET | `/v1/me/transcript-language` | Key | Your transcript language and the choices |
+| PUT | `/v1/me/transcript-language` | Key | Set or clear your transcript language |
 | GET | `/v1/me/keys` | Key | List your API keys |
 | POST | `/v1/me/keys` | Key | Create a new API key |
 | DELETE | `/v1/me/keys/{key_id}` | Key | Revoke an API key |
@@ -923,7 +955,29 @@ curl https://turing.docstribe.com/v1/me/config -H "X-API-Key: $KEY"
 
 `webhook_secret_set` tells you whether a signing secret is configured (the
 actual secret is never returned). If you need to change any of these values,
-ask turing's operator — there is no self-service write endpoint.
+ask turing's operator — there is no self-service write endpoint. The one
+exception is the transcript language below.
+
+### `GET /v1/me/transcript-language` and `PUT /v1/me/transcript-language`
+
+The language used for refined call transcripts (§8). `null` turns them off.
+
+```bash
+curl -X PUT https://turing.docstribe.com/v1/me/transcript-language \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"language": "kn"}'
+```
+
+Both return the same shape; `options` lists every supported code:
+
+```json
+{
+  "language": "kn",
+  "options": [{"code": "kn", "name": "Kannada"}, {"code": "hi", "name": "Hindi"}]
+}
+```
+
+An unsupported code is rejected with `422`.
 
 ### `GET /v1/me/keys` — list your API keys
 
