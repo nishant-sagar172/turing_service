@@ -22,6 +22,8 @@ class RefinementError(RuntimeError):
 
 
 _LATIN_SCRIPT = "LATIN"
+# Micro sign and Greek mu, as in "50 µg".
+_UNIT_LETTERS = frozenset("\u00b5\u03bc")
 # East Asian widths of CJK and ideographic punctuation such as "。".
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
 
@@ -44,6 +46,8 @@ def _chat_model(
 def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
     """Whether every letter is in one of the scripts and no punctuation is CJK."""
     for char in text:
+        if char in _UNIT_LETTERS:
+            continue
         if char.isalpha():
             if not unicodedata.name(char, "").startswith(scripts):
                 return False
