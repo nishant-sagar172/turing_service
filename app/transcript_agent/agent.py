@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from functools import lru_cache
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
 from app.transcript_agent.config import TranscriptAgentSettings
-from app.transcript_agent.languages import LANGUAGES
+from app.transcript_agent.languages import LANGUAGES, SCRIPTS
 from app.transcript_agent.prompts import SYSTEM_PROMPT
 from app.transcript_agent.schemas import RefinedLine, RefinedTurns
 from app.transcript_agent.turns import Turn
@@ -20,13 +21,38 @@ class RefinementError(RuntimeError):
     """The model's answer does not match the turns that were sent."""
 
 
+_LATIN_SCRIPT = "LATIN"
+# East Asian widths of CJK and ideographic punctuation such as "。".
+_CJK_WIDTHS = frozenset({"W", "F", "H"})
+
+
 @lru_cache
-def _chat_model(model_name: str, api_key: str | None, timeout: float) -> BaseChatModel:
+def _chat_model(
+    model_name: str, api_key: str | None, timeout: float, thinking_level: str
+) -> BaseChatModel:
     # A single attempt: retries are counted per call by the service.
     model: BaseChatModel = init_chat_model(
-        model_name, api_key=api_key, timeout=timeout, max_retries=1
+        model_name,
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=1,
+        thinking_level=thinking_level,
     )
     return model
+
+
+def _is_written_in(text: str, scripts: tuple[str, ...]) -> bool:
+    """Whether every letter is in one of the scripts and no punctuation is CJK."""
+    for char in text:
+        if char.isalpha():
+            if not unicodedata.name(char, "").startswith(scripts):
+                return False
+        elif (
+            unicodedata.category(char).startswith("P")
+            and unicodedata.east_asian_width(char) in _CJK_WIDTHS
+        ):
+            return False
+    return True
 
 
 async def refine_turns(
@@ -44,6 +70,7 @@ async def refine_turns(
         settings.transcript_agent_model,
         settings.google_api_key,
         settings.transcript_agent_timeout_seconds,
+        settings.transcript_agent_thinking_level,
     )
     async with asyncio.timeout(settings.transcript_agent_timeout_seconds):
         result = await model.with_structured_output(RefinedTurns).ainvoke(
@@ -62,6 +89,13 @@ async def refine_turns(
         not turn.regional.strip() or not turn.english.strip() for turn in result.turns
     ):
         raise RefinementError("empty line")
+    regional_scripts = (SCRIPTS[language], _LATIN_SCRIPT)
+    if not all(
+        _is_written_in(turn.regional, regional_scripts)
+        and _is_written_in(turn.english, (_LATIN_SCRIPT,))
+        for turn in result.turns
+    ):
+        raise RefinementError("wrong script")
 
     return [
         RefinedLine(

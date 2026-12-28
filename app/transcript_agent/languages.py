@@ -12,3 +12,17 @@ LANGUAGES: dict[str, str] = {
     "pa": "Punjabi",
     "or": "Odia",
 }
+
+# Script of each language, as it starts the Unicode character names.
+SCRIPTS: dict[str, str] = {
+    "kn": "KANNADA",
+    "hi": "DEVANAGARI",
+    "ta": "TAMIL",
+    "te": "TELUGU",
+    "ml": "MALAYALAM",
+    "mr": "DEVANAGARI",
+    "bn": "BENGALI",
+    "gu": "GUJARATI",
+    "pa": "GURMUKHI",
+    "or": "ORIYA",
+}
