@@ -7,7 +7,6 @@ UNION ALL SELECT 'request log', count(*) FROM request_logs
 UNION ALL SELECT 'agent alerts', count(*) FROM agent_drift_events
 UNION ALL SELECT 'clients: approved by', count(approved_by) FROM clients
 UNION ALL SELECT 'client settings: visible fields', count(visible_fields) FROM client_config
-UNION ALL SELECT 'client settings: free-form JSON', count(settings) FROM client_config
 UNION ALL SELECT 'agents: first seen', count(first_seen_at) FROM agent_catalog
 UNION ALL SELECT 'calls: cost in cents', count(cost_cents) FROM calls
 UNION ALL SELECT 'campaigns: mode (always "batch")', count(mode) FROM batches

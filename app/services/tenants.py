@@ -15,8 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import generate_api_key, invalidate_cache
 from app.db.models import Batch, Call, Client, ClientApiKey, ClientConfig
+from app.transcript_agent.languages import LANGUAGES
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+TRANSCRIPT_LANGUAGE_KEY = "transcript_language"
 
 
 def _slugify(name: str) -> str:
@@ -209,5 +212,20 @@ async def update_config(
         setattr(
             config, key, value
         )  # None is intentional — explicit null clears the column
+    await session.flush()
+    return config
+
+
+def get_transcript_language(config: ClientConfig | None) -> str | None:
+    language = (config.settings or {}).get(TRANSCRIPT_LANGUAGE_KEY) if config else None
+    return language if language in LANGUAGES else None
+
+
+async def set_transcript_language(
+    session: AsyncSession, client_id: uuid.UUID, language: str | None
+) -> ClientConfig:
+    config = await get_or_create_config(session, client_id)
+    # A new dict: in-place changes to a JSONB column are not tracked.
+    config.settings = {**(config.settings or {}), TRANSCRIPT_LANGUAGE_KEY: language}
     await session.flush()
     return config

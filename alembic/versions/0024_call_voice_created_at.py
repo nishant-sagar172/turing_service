@@ -2,8 +2,8 @@
 
 It was only available inside raw_payload, which is no longer written.
 
-Revision ID: 0020_call_voice_created_at
-Revises: 0019_kalaam_dispositions
+Revision ID: 0024_call_voice_created_at
+Revises: 0023_calls_refined_transcript
 Create Date: 2026-12-28
 
 """
@@ -11,8 +11,8 @@ Create Date: 2026-12-28
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0020_call_voice_created_at"
-down_revision = "0019_kalaam_dispositions"
+revision = "0024_call_voice_created_at"
+down_revision = "0023_calls_refined_transcript"
 branch_labels = None
 depends_on = None
 

@@ -1,7 +1,7 @@
 """Every client gets its own settings: the AI that reads its calls, retries, limits and time limits.
 
-Revision ID: 0022_customer_settings
-Revises: 0021_center_and_patient_ids
+Revision ID: 0026_customer_settings
+Revises: 0025_center_and_patient_ids
 Create Date: 2026-12-28
 
 """
@@ -11,8 +11,8 @@ import os
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0022_customer_settings"
-down_revision = "0021_center_and_patient_ids"
+revision = "0026_customer_settings"
+down_revision = "0025_center_and_patient_ids"
 branch_labels = None
 depends_on = None
 

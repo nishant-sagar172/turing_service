@@ -1,7 +1,7 @@
 """Each centre's task types and outcomes, as its Kalaam has them in Setup.
 
-Revision ID: 0023_client_setup_lists
-Revises: 0022_customer_settings
+Revision ID: 0027_client_setup_lists
+Revises: 0026_customer_settings
 Create Date: 2026-12-28
 
 """
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0023_client_setup_lists"
-down_revision = "0022_customer_settings"
+revision = "0027_client_setup_lists"
+down_revision = "0026_customer_settings"
 branch_labels = None
 depends_on = None
 

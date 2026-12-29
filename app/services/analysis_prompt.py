@@ -7,15 +7,28 @@ or a list that later decides a part changes that function only. No DB, no LLM, n
 
 from __future__ import annotations
 
+import calendar
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from app.db.models import Call
+from app.services.date_resolver import to_ist
 from app.services.dispositions import resolve_disposition
 from app.services.workflows import outcomes_for_workflow
 from app.services.workflows import resolve as resolve_workflow
 
 URGENCY_LEVELS = frozenset({"low", "medium", "high"})
+
+NOT_INTERESTED_REASONS = (
+    "cost",
+    "distance",
+    "done_elsewhere",
+    "doctor_preference",
+    "not_needed",
+    "recovered",
+    "other",
+)
 
 _INTRODUCTION = """\
 You are a call outcome classifier for an outbound patient healthcare voice \
@@ -188,6 +201,35 @@ escalation. Include denied symptoms as "[symptom] (denied)".
 - requests: concrete asks the patient (or whoever answered) made — not the agent's own questions or offers
 - summary: 2-3 sentences, crux first. Sentence 1: the decision point — what the agent offered or asked at the key moment and how the respondent answered (accepted / refused / deferred / reported a symptom), briefly quoting their decisive words translated to English when intent is subtle. Sentence 2: the concrete next step (date booked, callback promised, escalation reason, or none). Mention who answered only if it wasn't the patient. Skip greetings, introductions, and identity checks.
 - reason: Why you chose this call_outcome. One sentence.
+- follow_up_date / appointment_date / appointment_time / not_interested_reason: \
+fill ONLY when the patient agreed to a specific day, time or reason; otherwise null.
+  Resolve relative phrases ("Monday", "kal", "parso", "next Friday") against the \
+CALL DATE (IST) given in the input. Vague answers ("baad mein", "dekhte hain") \
+give null. Never invent a date, time or reason.
+  follow_up_date: the day the patient agreed to be called back or to visit, without a fixed booking.
+  appointment_date / appointment_time: only for scheduled_booking, the fixed \
+booked day and the 24h IST time if one was fixed.
+  not_interested_reason: only for declined or done_elsewhere, the patient's stated \
+reason, as one of: cost, distance, done_elsewhere, doctor_preference, not_needed, \
+recovered, other.
+- do_not_call: true ONLY when the patient or respondent clearly asks not to be \
+called again or to stop the calls (e.g. "don't call me again", "phone mat karo"). \
+A busy, call-later or "not now" response is NOT a do-not-call request. Otherwise false.
+- callback_at: the date AND time (ISO 8601, IST, e.g. 2026-12-21T16:00:00+05:30) \
+the person asked to be called back; if only a day was given use 10:00 that day. \
+This is a call-back request, distinct from follow_up_date (a day to visit). \
+Resolve relative phrases against the CALL DATE (IST). Otherwise null.
+- preferred_appointment_at: date and time (ISO 8601, IST) the person asked to be \
+given an appointment when it was NOT fixed or booked; use 10:00 if only a day was \
+given. A fixed booking uses appointment_date / appointment_time instead. Otherwise null.
+- preferred_doctor: the doctor name the person asked for, as said. Otherwise null.
+- reschedule_requested: true ONLY when the person wants to move an EXISTING \
+appointment. reschedule_to: the date and time (ISO 8601, IST) they want it moved \
+to, null if not stated.
+- deceased_reported: true ONLY when a relative or respondent clearly says the \
+patient has passed away. Otherwise false.
+- estimate_amount: a number (rupees, digits only) ONLY if the person stated a \
+cost or estimate figure they were quoted or expect; never compute or guess. Otherwise null.
 
 OUTPUT LANGUAGE: Write summary, reason, requests and symptoms_reported in ENGLISH, whatever language the call was in. Translate what was said; do not transliterate or copy non-English text."""
 
@@ -377,6 +419,87 @@ def build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                     "items": {"type": "string"},
                     "description": "Symptoms the patient mentioned, if any, in English.",
                 },
+                "follow_up_date": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "YYYY-MM-DD day the patient agreed to be called back or to "
+                        "visit; null if no specific day was agreed."
+                    ),
+                },
+                "appointment_date": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "YYYY-MM-DD fixed booked day; only for scheduled_booking, "
+                        "else null."
+                    ),
+                },
+                "appointment_time": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "HH:MM 24h IST if a time was fixed for the booking, else null."
+                    ),
+                },
+                "not_interested_reason": {
+                    "anyOf": [
+                        {"type": "string", "enum": [*NOT_INTERESTED_REASONS]},
+                        {"type": "null"},
+                    ],
+                    "description": (
+                        "Patient's reason; only when call_outcome is declined or "
+                        "done_elsewhere, else null."
+                    ),
+                },
+                "do_not_call": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if the respondent clearly asked not to be "
+                        "called again; false for busy / later / not now."
+                    ),
+                },
+                "callback_at": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the person asked to be "
+                        "called back; null if none was asked."
+                    ),
+                },
+                "preferred_appointment_at": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the person asked for an "
+                        "appointment that was not fixed; null otherwise."
+                    ),
+                },
+                "preferred_doctor": {
+                    "type": ["string", "null"],
+                    "description": "Doctor name the person asked for, as said.",
+                },
+                "reschedule_requested": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if the person wants to move an existing appointment."
+                    ),
+                },
+                "reschedule_to": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "ISO 8601 date-time with IST offset the appointment should "
+                        "move to; null if not stated."
+                    ),
+                },
+                "deceased_reported": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if a relative clearly said the patient has "
+                        "passed away."
+                    ),
+                },
+                "estimate_amount": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "Cost or estimate figure the person stated; null if none."
+                    ),
+                },
             },
             "additionalProperties": False,
             "required": [
@@ -387,13 +510,34 @@ def build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
                 "urgency",
                 "confidence",
                 "symptoms_reported",
+                "follow_up_date",
+                "appointment_date",
+                "appointment_time",
+                "not_interested_reason",
+                "do_not_call",
+                "callback_at",
+                "preferred_appointment_at",
+                "preferred_doctor",
+                "reschedule_requested",
+                "reschedule_to",
+                "deceased_reported",
+                "estimate_amount",
             ],
         },
     }
 
 
+def call_datetime_ist(call: Call) -> datetime:
+    # Anchor: last status update (about when the call ended), else row creation.
+    return to_ist(call.updated_at or call.created_at or datetime.now(timezone.utc))
+
+
 def build_user_content(call: Call) -> str:
-    parts = [f"TRANSCRIPT:\n{call.transcript}"]
+    call_date = call_datetime_ist(call).date()
+    parts = [
+        f"CALL DATE (IST): {call_date.isoformat()} ({calendar.day_name[call_date.weekday()]})",
+        f"TRANSCRIPT:\n{call.transcript}",
+    ]
     if call.extracted_data:
         parts.append(f"EXTRACTED DATA:\n{json.dumps(call.extracted_data, indent=2)}")
     return "\n\n".join(parts)

@@ -1,7 +1,7 @@
 """Add batches.center_id and calls.patient_id, Kalaam's own ids, returned with every result.
 
-Revision ID: 0021_center_and_patient_ids
-Revises: 0020_call_voice_created_at
+Revision ID: 0025_center_and_patient_ids
+Revises: 0024_call_voice_created_at
 Create Date: 2026-12-28
 
 """
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0021_center_and_patient_ids"
-down_revision = "0020_call_voice_created_at"
+revision = "0025_center_and_patient_ids"
+down_revision = "0024_call_voice_created_at"
 branch_labels = None
 depends_on = None
 

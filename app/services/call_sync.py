@@ -34,6 +34,7 @@ from app.services.analysis import (
     workflow_code_for,
 )
 from app.services.client_settings import SettingMissingError
+from app.services.refined_transcript import schedule_refinement
 from app.services.store import get_call_by_voice_id_global, upsert_call_from_execution
 from app.services.voice_engines import VoiceEngines
 
@@ -112,7 +113,8 @@ async def calls_owing_completion(
 
 
 async def complete_call(call_id: uuid.UUID, settings: Settings) -> bool:
-    """Analyse a finished call, then send its outcome to the client's webhook.
+    """Analyse a finished call, then send its outcome to the client's webhook and
+    refine its transcript in the background.
 
     Safe to call from more than one path or worker for the same call: only the
     lock's holder works on it. ``notified_at`` is set after the client accepts
@@ -133,6 +135,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> bool:
         if not done:
             # Moves it behind the client's other owed calls.
             await _update_call(call_id, updated_at=datetime.now(timezone.utc))
+        schedule_refinement(call_id)
         return done
 
 

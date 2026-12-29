@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import TenantContext
@@ -28,8 +28,10 @@ from app.schemas.analysis import (
 from app.services import client_settings
 from app.services.analysis import analyze_call
 from app.services.dispositions import legacy_outcome_filter_values
+from app.services.refined_transcript import describe_refinement
 from app.services.call_sync import complete_call, sync_execution
 from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
+from app.services.tenants import get_config
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -186,6 +188,14 @@ async def get_call(
         await session.refresh(call, attribute_names=["batch"])
         from_number = call.batch.from_number if call.batch else None
 
+    # A sync in this request expires it, and async sessions cannot lazy-load.
+    if "updated_at" in inspect(call).expired_attributes:
+        await session.refresh(call, attribute_names=["updated_at"])
+
+    refined_transcript, refined_status = describe_refinement(
+        call, await get_config(session, tenant.client_id)
+    )
+
     return CallDetail(
         call_id=call.voice_call_id,
         agent_id=call.agent_id,
@@ -203,6 +213,8 @@ async def get_call(
         extracted_data=call.extracted_data,
         patient_ref=call.patient_ref,
         retry_count=call.retry_count,
+        refined_transcript=refined_transcript,
+        refined_transcript_status=refined_status,
     )
 
 

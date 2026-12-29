@@ -73,25 +73,26 @@ affect it). After it, the previous version needs its backup restored, and calls 
 
 | Script | Step | Added |
 |---|---|---|
-| pre | Migrations up to `0023`: `calls.voice_created_at`, the provider's time for the call; `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
-| pre | Migration `0024`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
+| pre | Migrations `0024` to `0027`: `calls.voice_created_at`, the provider's time for the call; `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
+| pre | Migration `0028`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
 | pre and post | Every client has its own keys and call settings: clients without a Bolna key get the server's, encrypted, with its AI key for their provider if they have none that works, its caller number if they have none, and their webhook secret encrypted. Stops if a key is missing | 2026-12-28 |
 | post | Deleted: the plain webhook secrets (`client_config.webhook_secret`), without asking | 2026-12-28 |
 | pre | Customer ID: the client gets the `CLIENT_NAME` of its Kalaam as its ID (`clients.slug`); it asks which client | 2026-12-28 |
 | post | Every client has its settings: fills in a client the old version added after the pre script | 2026-12-28 |
 | post | Deleted: the extra prompt text (`client_config.analysis_prompt_hint`), without asking | 2026-12-28 |
 | post | Old calls get `voice_created_at` from their raw record; `updated_at` is left as it is | 2026-12-28 |
-| post | Deleted: `batches.recipients_snapshot`, `calls.raw_payload`, `call_analysis.raw_llm_response`, `agent_catalog.snapshot`, `phone_number_catalog.snapshot`, `clients.approved_by`, `client_config.visible_fields`, `client_config.settings`, `agent_catalog.first_seen_at`, `calls.cost_cents`, `batches.mode`, `batches.retry_config`, `client_api_keys.expires_at`, tables `request_logs` and `agent_drift_events` | 2026-12-28 |
+| post | Deleted: `batches.recipients_snapshot`, `calls.raw_payload`, `call_analysis.raw_llm_response`, `agent_catalog.snapshot`, `phone_number_catalog.snapshot`, `clients.approved_by`, `client_config.visible_fields`, `agent_catalog.first_seen_at`, `calls.cost_cents`, `batches.mode`, `batches.retry_config`, `client_api_keys.expires_at`, tables `request_logs` and `agent_drift_events` | 2026-12-28 |
 | post | Six indexes no search uses are removed from `calls` and `call_analysis`; no data is touched | 2026-12-28 |
 
 By hand, not in the scripts, where they exist:
 
 - In the server's `.env.prod`, after deploying, remove `LLM_PROVIDER` and `LLM_MODEL` (each client has its own now),
-  `KALAAM_READONLY_DATABASE_URL`, `SQL_AGENT_*`, `GOOGLE_API_KEY`,
+  `KALAAM_READONLY_DATABASE_URL`, `SQL_AGENT_*`,
   `TURING_REDIS_PASSWORD`, `CONSOLE_PUBLIC_URL`, `CLAIM_LINK_TTL_HOURS` and `REGISTER_RATE_LIMIT_PER_HOUR`.
 - In the same file, only after the post script: `VOICE_ENGINE_API_KEY`, `VOICE_ENGINE_TIMEOUT_SECONDS`,
   `VOICE_ENGINE_MAX_ATTEMPTS`, `VOICE_ENGINE_RETRY_DELAY_SECONDS`, `VOICE_DEFAULT_FROM_NUMBER`, `VALIDATE_AGENT_VARIABLES`,
-  `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Each client has its own now. `ENCRYPTION_KEY` stays.
+  `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Each client has its own now. `ENCRYPTION_KEY`
+  and `GOOGLE_API_KEY` (refined transcripts) stay.
 - After deploying, remove the Redis container nothing uses any more: `docker rm -f turing-prod-redis`.
 - Drop the `sql_agent_readonly` login from Kalaam's database.
 

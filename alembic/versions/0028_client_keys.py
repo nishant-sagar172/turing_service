@@ -1,7 +1,7 @@
 """Every client gets its own voice-engine and AI keys, and the account its agents are in.
 
-Revision ID: 0024_client_keys
-Revises: 0023_client_setup_lists
+Revision ID: 0028_client_keys
+Revises: 0027_client_setup_lists
 Create Date: 2026-12-28
 
 The values themselves are copied by db_rollout/pre_db_cleanup.sh. The plain
@@ -11,8 +11,8 @@ The values themselves are copied by db_rollout/pre_db_cleanup.sh. The plain
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0024_client_keys"
-down_revision = "0023_client_setup_lists"
+revision = "0028_client_keys"
+down_revision = "0027_client_setup_lists"
 branch_labels = None
 depends_on = None
 

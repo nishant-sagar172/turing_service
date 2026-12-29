@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+import math
+import re
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 
@@ -45,11 +47,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Batch, Call, CallAnalysis, ClientConfig
 from app.services import client_settings
 from app.services.analysis_prompt import (
+    NOT_INTERESTED_REASONS,
     URGENCY_LEVELS,
     build_system_prompt,
     build_tool_schema,
     build_user_content,
+    call_datetime_ist,
 )
+from app.services.date_resolver import COUNTRY_RULES, to_ist
 from app.services.dispositions import resolve_disposition
 from app.services.workflows import (
     DEFAULT_WORKFLOW_CODE,
@@ -62,6 +67,13 @@ logger = logging.getLogger("turing.analysis")
 
 # Marks an analysis derived from the call status alone, with no transcript.
 STATUS_CLASSIFIER_MODEL = "status-classifier/v1"
+
+_FALLBACK_REASON = "other"
+_MAX_DOCTOR_LENGTH = 120
+_REASON_OUTCOMES = frozenset({"declined", "done_elsewhere"})
+_BOOKING_OUTCOME = "scheduled_booking"
+_MAX_DAYS_AHEAD = COUNTRY_RULES["IN"].max_days_ahead
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 # ── LLM client caching ───────────────────────────────────────────────────────
 
@@ -167,6 +179,145 @@ async def _call_openai(
     if not isinstance(parsed, dict):
         raise ValueError("OpenAI response was not a JSON object")
     return parsed
+
+
+# ── Date / reason validation ──────────────────────────────────────────────────
+
+
+def _dropped(field: str, why: str) -> None:
+    """Log only the field name and reason — never the value (may hold PHI)."""
+    logger.debug("Dropped LLM %s: %s", field, why)
+
+
+def _valid_date(value: Any, call_date: date, field: str) -> date | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _dropped(field, "not a string")
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        _dropped(field, "not an ISO date")
+        return None
+    if call_date <= parsed <= call_date + timedelta(days=_MAX_DAYS_AHEAD):
+        return parsed
+    _dropped(field, "outside the allowed date window")
+    return None
+
+
+def _valid_time(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and _TIME_RE.match(value):
+        return value
+    _dropped(field, "not HH:MM")
+    return None
+
+
+def _valid_reason(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and value in NOT_INTERESTED_REASONS:
+        return value
+    _dropped(field, "not an allowed reason, using fallback")
+    return _FALLBACK_REASON
+
+
+def _valid_datetime(value: Any, call_at: datetime, field: str) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        _dropped(field, "not a string")
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        _dropped(field, "not an ISO date-time")
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=call_at.tzinfo)
+    if call_at <= parsed <= call_at + timedelta(days=_MAX_DAYS_AHEAD):
+        return to_ist(parsed)
+    _dropped(field, "outside the allowed date window")
+    return None
+
+
+def _valid_doctor(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return name[:_MAX_DOCTOR_LENGTH] or None
+
+
+def _valid_amount(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _dropped("estimate_amount", "not a number")
+        return None
+    if not math.isfinite(value) or value <= 0:
+        _dropped("estimate_amount", "not a positive finite number")
+        return None
+    return float(value)
+
+
+def _extract_human_fields(
+    result: dict[str, Any], call_outcome: str, call_date: date
+) -> dict[str, Any]:
+    """Validated follow-up / appointment / reason fields; invalid values become None."""
+    booked = call_outcome == _BOOKING_OUTCOME
+    return {
+        "follow_up_date": _valid_date(
+            result.get("follow_up_date"), call_date, "follow_up_date"
+        ),
+        "appointment_date": (
+            _valid_date(result.get("appointment_date"), call_date, "appointment_date")
+            if booked
+            else None
+        ),
+        "appointment_time": (
+            _valid_time(result.get("appointment_time"), "appointment_time")
+            if booked
+            else None
+        ),
+        "not_interested_reason": (
+            _valid_reason(result.get("not_interested_reason"), "not_interested_reason")
+            if call_outcome in _REASON_OUTCOMES
+            else None
+        ),
+        "do_not_call": result.get("do_not_call") is True,
+    }
+
+
+def _extract_loop_fields(
+    result: dict[str, Any], call_outcome: str, call_at: datetime
+) -> dict[str, Any]:
+    """Validated callback / preference / reschedule / deceased / estimate fields."""
+    reschedule = result.get("reschedule_requested") is True
+    return {
+        "callback_at": _valid_datetime(
+            result.get("callback_at"), call_at, "callback_at"
+        ),
+        "preferred_appointment_at": (
+            _valid_datetime(
+                result.get("preferred_appointment_at"),
+                call_at,
+                "preferred_appointment_at",
+            )
+            if call_outcome != _BOOKING_OUTCOME
+            else None
+        ),
+        "preferred_doctor": _valid_doctor(result.get("preferred_doctor")),
+        "reschedule_requested": reschedule,
+        "reschedule_to": (
+            _valid_datetime(result.get("reschedule_to"), call_at, "reschedule_to")
+            if reschedule
+            else None
+        ),
+        "deceased_reported": result.get("deceased_reported") is True,
+        "estimate_amount": _valid_amount(result.get("estimate_amount")),
+    }
 
 
 # ── Core analysis ─────────────────────────────────────────────────────────────
@@ -300,6 +451,7 @@ async def classify_transcript(
 
     urgency = result.get("urgency")
     confidence = result.get("confidence")
+    call_at = call_datetime_ist(call)
     return {
         **_outcome_fields(workflow_code, call_outcome),
         "summary": result.get("summary") or "",
@@ -310,6 +462,8 @@ async def classify_transcript(
             float(confidence) if isinstance(confidence, (int, float)) else None
         ),
         "symptoms_reported": result.get("symptoms_reported") or [],
+        **_extract_human_fields(result, call_outcome, call_at.date()),
+        **_extract_loop_fields(result, call_outcome, call_at),
         "model_used": f"{provider}/{model}",
     }
 
@@ -323,6 +477,9 @@ def classify_status(call: Call, workflow_code: str) -> dict[str, Any]:
         "reason": f"Auto-classified from terminal status '{call.status}' "
         "(no transcript).",
         "requests": [],
+        "do_not_call": False,
+        "reschedule_requested": False,
+        "deceased_reported": False,
         "model_used": STATUS_CLASSIFIER_MODEL,
     }
 

@@ -47,6 +47,7 @@ database, below.
 |---|---|---|
 | `ADMIN_API_KEY` | required | Key for `/v1/admin/*`, used by the console |
 | `ENCRYPTION_KEY` | required | Encrypts each hospital's keys and webhook secret. Changing it makes the stored ones unreadable |
+| `GOOGLE_API_KEY` | unset | Refined transcripts, for hospitals that set a transcript language (`PUT /v1/me/transcript-language`). Unset: none are made |
 | `DATABASE_URL` | local Postgres on 5433 | Turing's own database |
 | `VOICE_ENGINE_BASE_URL` | `https://api.bolna.ai` | Bolna address |
 | `VOICE_ENGINE_PAGE_SIZE`, `VOICE_ENGINE_MAX_PAGES` | `1000`, `100` | Reading a campaign's calls from Bolna |
