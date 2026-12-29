@@ -26,7 +26,7 @@ def _own_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
     own = AsyncMock(return_value=["+912222222222"])
     monkeypatch.setattr(phone_number_sync, "get_assigned_numbers", own)
     monkeypatch.setattr(client_settings, "get", AsyncMock(return_value=CONFIG))
-    monkeypatch.setattr(agent_sync, "is_agent_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_sync, "variables_if_enabled", AsyncMock(return_value={}))
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import TenantContext
-from app.db.models import Client
 from app.db.session import get_session
 from app.dependencies import get_current_tenant
 from app.schemas.me import (
@@ -15,7 +14,7 @@ from app.schemas.me import (
     TranscriptLanguageResponse,
     TranscriptLanguageUpdate,
 )
-from app.services import tenants
+from app.services import client_settings, tenants
 from app.transcript_agent.languages import LANGUAGES
 
 router = APIRouter(prefix="/me", tags=["me"])
@@ -26,15 +25,14 @@ async def get_me(
     tenant: TenantContext = Depends(get_current_tenant),
     session: AsyncSession = Depends(get_session),
 ) -> MeResponse:
-    client = await session.get(Client, tenant.client_id)
-    if client is None:
+    found = await tenants.get_client_and_key_count(session, tenant.client_id)
+    if found is None:
         raise HTTPException(
             status_code=404,
             detail={"error": "not_found", "message": "Client not found."},
         )
 
-    keys = await tenants.list_keys(session, tenant.client_id)
-    active_count = sum(1 for k in keys if k.status == "active")
+    client, active_count = found
     return MeResponse(
         client_id=client.id,
         name=client.name,
@@ -73,4 +71,6 @@ async def set_my_transcript_language(
     session: AsyncSession = Depends(get_session),
 ) -> TranscriptLanguageResponse:
     await tenants.set_transcript_language(session, tenant.client_id, body.language)
+    await session.commit()
+    await client_settings.refresh()
     return _transcript_language_response(body.language)

@@ -12,11 +12,13 @@ Pending              : anything not in terminal
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
-from sqlalchemy import case, func, or_, select, text
+from sqlalchemy import Label, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.core.call_status import (
     CONNECTED_STATUSES,
@@ -47,7 +49,11 @@ def _base_filters(
     agent_id: str | None,
     batch_id: uuid.UUID | None,
 ) -> list[Any]:
-    filters: list[Any] = [Call.client_id == client_id]
+    # A campaign call counts once it is dialled.
+    filters: list[Any] = [
+        Call.client_id == client_id,
+        Call.voice_call_id.isnot(None),
+    ]
     if date_from:
         filters.append(Call.created_at >= date_from)
     if date_to:
@@ -63,6 +69,19 @@ def _base_filters(
     return filters
 
 
+class ResultCounts(NamedTuple):
+    outcomes: dict[str, int]
+    dispositions: dict[str, int]
+
+
+def _duration_percentiles() -> list[Label[Any]]:
+    """Calls without a duration don't count."""
+    return [
+        func.percentile_cont(share).within_group(Call.duration.asc()).label(name)
+        for name, share in (("p50", 0.5), ("p90", 0.9))
+    ]
+
+
 def _volume_stats(total: int, connected: int, not_connected: int) -> CallVolumeStats:
     pending = max(total - connected - not_connected, 0)
     return CallVolumeStats(
@@ -74,11 +93,8 @@ def _volume_stats(total: int, connected: int, not_connected: int) -> CallVolumeS
     )
 
 
-def _outcome_breakdown(
-    outcome_counts: dict[str, int],
-    disposition_counts: dict[str, int],
-    terminal: int,
-) -> OutcomeBreakdown:
+def _outcome_breakdown(results: ResultCounts, terminal: int) -> OutcomeBreakdown:
+    outcome_counts, disposition_counts = results
     analyzed = sum(outcome_counts.values())
     coverage = round(analyzed / terminal, 4) if terminal else 0.0
 
@@ -128,21 +144,8 @@ async def _fetch_volume_duration_cost(
                 ),
                 func.coalesce(func.sum(retry_expr), 0).label("calls_with_retry"),
                 func.avg(retry_count_expr).label("avg_retries"),
+                *_duration_percentiles(),
             ).where(*filters)
-        )
-    ).one()
-
-    # percentile_cont uses a separate query (ordered-set aggregate)
-    p50_row = (
-        await session.execute(
-            select(
-                func.percentile_cont(0.5)
-                .within_group(Call.duration.asc())
-                .label("p50"),
-                func.percentile_cont(0.9)
-                .within_group(Call.duration.asc())
-                .label("p90"),
-            ).where(*filters, Call.duration.isnot(None))
         )
     ).one()
 
@@ -156,45 +159,33 @@ async def _fetch_volume_duration_cost(
         "avg_cost_connected": float(row.avg_cost_connected),
         "calls_with_retry": int(row.calls_with_retry),
         "avg_retries": float(row.avg_retries) if row.avg_retries is not None else None,
-        "p50": float(p50_row.p50) if p50_row.p50 is not None else None,
-        "p90": float(p50_row.p90) if p50_row.p90 is not None else None,
+        "p50": float(row.p50) if row.p50 is not None else None,
+        "p90": float(row.p90) if row.p90 is not None else None,
     }
 
 
-async def _fetch_outcome_counts(
-    session: AsyncSession, filters: list[Any]
-) -> dict[str, int]:
-    """Rows analysed before the disposition rollout carry no call_outcome — they
-    are excluded, so `analyzed_count` counts only rows in the live taxonomy."""
+async def _fetch_result_counts(
+    session: AsyncSession, group: InstrumentedAttribute[Any], filters: list[Any]
+) -> defaultdict[Any, ResultCounts]:
+    """Analysed calls by outcome and by status, for each value of ``group``. Rows from
+    before the disposition rollout have no outcome or status and are not counted."""
     rows = await session.execute(
-        select(CallAnalysis.call_outcome, func.count().label("cnt"))
-        .join(Call, Call.id == CallAnalysis.call_id)
-        .where(
-            *filters,
-            Call.status.in_(TERMINAL_STATUSES),
-            CallAnalysis.call_outcome.isnot(None),
+        select(
+            group,
+            CallAnalysis.call_outcome,
+            CallAnalysis.disposition_status,
+            func.count(),
         )
-        .group_by(CallAnalysis.call_outcome)
-    )
-    return {row.call_outcome: row.cnt for row in rows}
-
-
-async def _fetch_disposition_counts(
-    session: AsyncSession, filters: list[Any]
-) -> dict[str, int]:
-    """Rows analysed before the disposition rollout have no status — they are
-    excluded rather than lumped into a synthetic bucket."""
-    rows = await session.execute(
-        select(CallAnalysis.disposition_status, func.count().label("cnt"))
         .join(Call, Call.id == CallAnalysis.call_id)
-        .where(
-            *filters,
-            Call.status.in_(TERMINAL_STATUSES),
-            CallAnalysis.disposition_status.isnot(None),
-        )
-        .group_by(CallAnalysis.disposition_status)
+        .where(*filters, Call.status.in_(TERMINAL_STATUSES))
+        .group_by(group, CallAnalysis.call_outcome, CallAnalysis.disposition_status)
     )
-    return {row.disposition_status: row.cnt for row in rows}
+    counts: defaultdict[Any, ResultCounts] = defaultdict(lambda: ResultCounts({}, {}))
+    for key, outcome, disposition, count in rows:
+        for label, totals in zip((outcome, disposition), counts[key]):
+            if label is not None:
+                totals[label] = totals.get(label, 0) + count
+    return counts
 
 
 async def _fetch_not_connected_breakdown(
@@ -210,8 +201,7 @@ async def _fetch_not_connected_breakdown(
 
 def _build_overview(
     agg: dict[str, Any],
-    outcome_counts: dict[str, int],
-    disposition_counts: dict[str, int],
+    results: ResultCounts,
     nc_breakdown: dict[str, int],
     date_from: datetime | None,
     date_to: datetime | None,
@@ -238,9 +228,7 @@ def _build_overview(
             avg_per_call=avg_per_call,
             avg_per_connected=round(agg["avg_cost_connected"], 4),
         ),
-        outcomes=_outcome_breakdown(
-            outcome_counts, disposition_counts, connected + not_connected
-        ),
+        outcomes=_outcome_breakdown(results, connected + not_connected),
         not_connected_breakdown=nc_breakdown,
         retry_stats=RetryStats(
             calls_with_retry=agg["calls_with_retry"],
@@ -259,15 +247,10 @@ async def get_overview(
     batch_id: uuid.UUID | None = None,
 ) -> AnalyticsOverview:
     filters = _base_filters(client_id, date_from, date_to, agent_id, batch_id)
-    agg, outcome_counts, disposition_counts, nc_breakdown = (
-        await _fetch_volume_duration_cost(session, filters),
-        await _fetch_outcome_counts(session, filters),
-        await _fetch_disposition_counts(session, filters),
-        await _fetch_not_connected_breakdown(session, filters),
-    )
-    return _build_overview(
-        agg, outcome_counts, disposition_counts, nc_breakdown, date_from, date_to
-    )
+    agg = await _fetch_volume_duration_cost(session, filters)
+    results = await _fetch_result_counts(session, Call.client_id, filters)
+    nc_breakdown = await _fetch_not_connected_breakdown(session, filters)
+    return _build_overview(agg, results[client_id], nc_breakdown, date_from, date_to)
 
 
 async def get_by_agent(
@@ -299,6 +282,7 @@ async def get_by_agent(
                 func.coalesce(func.avg(connected_cost_expr), 0.0).label(
                     "avg_cost_connected"
                 ),
+                *_duration_percentiles(),
             )
             .where(*base)
             .group_by(Call.agent_id)
@@ -308,64 +292,10 @@ async def get_by_agent(
     if not agg_rows:
         return []
 
-    pct_rows = (
-        await session.execute(
-            select(
-                Call.agent_id,
-                func.percentile_cont(0.5)
-                .within_group(Call.duration.asc())
-                .label("p50"),
-                func.percentile_cont(0.9)
-                .within_group(Call.duration.asc())
-                .label("p90"),
-            )
-            .where(*base, Call.duration.isnot(None))
-            .group_by(Call.agent_id)
-        )
-    ).all()
-    pct_by_agent: dict[str, tuple[Any, Any]] = {
-        r.agent_id: (r.p50, r.p90) for r in pct_rows
-    }
-
-    outcome_rows = (
-        await session.execute(
-            select(Call.agent_id, CallAnalysis.call_outcome, func.count().label("cnt"))
-            .join(CallAnalysis, Call.id == CallAnalysis.call_id)
-            .where(
-                *base,
-                Call.status.in_(TERMINAL_STATUSES),
-                CallAnalysis.call_outcome.isnot(None),
-            )
-            .group_by(Call.agent_id, CallAnalysis.call_outcome)
-        )
-    ).all()
-    outcomes_by_agent: dict[str, dict[str, int]] = {}
-    for r in outcome_rows:
-        outcomes_by_agent.setdefault(r.agent_id, {})[r.call_outcome] = r.cnt
-
-    disposition_rows = (
-        await session.execute(
-            select(
-                Call.agent_id,
-                CallAnalysis.disposition_status,
-                func.count().label("cnt"),
-            )
-            .join(CallAnalysis, Call.id == CallAnalysis.call_id)
-            .where(
-                *base,
-                Call.status.in_(TERMINAL_STATUSES),
-                CallAnalysis.disposition_status.isnot(None),
-            )
-            .group_by(Call.agent_id, CallAnalysis.disposition_status)
-        )
-    ).all()
-    dispositions_by_agent: dict[str, dict[str, int]] = {}
-    for r in disposition_rows:
-        dispositions_by_agent.setdefault(r.agent_id, {})[r.disposition_status] = r.cnt
+    counts_by_agent = await _fetch_result_counts(session, Call.agent_id, base)
 
     results: list[AgentStats] = []
     for row in agg_rows:
-        p50, p90 = pct_by_agent.get(row.agent_id, (None, None))
         avg_per_call = (
             round(float(row.total_cost) / int(row.total), 4) if row.total else 0.0
         )
@@ -379,19 +309,19 @@ async def get_by_agent(
                 duration=DurationStats(
                     total_seconds=round(float(row.total_duration), 2),
                     avg_seconds=round(float(row.avg_duration), 2),
-                    p50_seconds=round(float(p50), 2) if p50 is not None else None,
-                    p90_seconds=round(float(p90), 2) if p90 is not None else None,
+                    p50_seconds=round(float(row.p50), 2)
+                    if row.p50 is not None
+                    else None,
+                    p90_seconds=round(float(row.p90), 2)
+                    if row.p90 is not None
+                    else None,
                 ),
                 cost=CostStats(
                     total=round(float(row.total_cost), 4),
                     avg_per_call=avg_per_call,
                     avg_per_connected=round(float(row.avg_cost_connected), 4),
                 ),
-                outcomes=_outcome_breakdown(
-                    outcomes_by_agent.get(row.agent_id, {}),
-                    dispositions_by_agent.get(row.agent_id, {}),
-                    terminal,
-                ),
+                outcomes=_outcome_breakdown(counts_by_agent[row.agent_id], terminal),
             )
         )
     return results
@@ -432,6 +362,7 @@ async def get_by_batch(
                 func.coalesce(func.avg(connected_cost_expr), 0.0).label(
                     "avg_cost_connected"
                 ),
+                *_duration_percentiles(),
             )
             .join(Batch, Batch.id == Call.batch_id)
             .where(*base_with_batch)
@@ -448,72 +379,12 @@ async def get_by_batch(
     if not agg_rows:
         return []
 
-    batch_pks = [row.batch_pk for row in agg_rows]
-
-    pct_rows = (
-        await session.execute(
-            select(
-                Call.batch_id,
-                func.percentile_cont(0.5)
-                .within_group(Call.duration.asc())
-                .label("p50"),
-                func.percentile_cont(0.9)
-                .within_group(Call.duration.asc())
-                .label("p90"),
-            )
-            .where(
-                *base_with_batch,
-                Call.duration.isnot(None),
-                Call.batch_id.in_(batch_pks),
-            )
-            .group_by(Call.batch_id)
-        )
-    ).all()
-    pct_by_batch: dict[uuid.UUID, tuple[Any, Any]] = {
-        r.batch_id: (r.p50, r.p90) for r in pct_rows
-    }
-
-    outcome_rows = (
-        await session.execute(
-            select(Call.batch_id, CallAnalysis.call_outcome, func.count().label("cnt"))
-            .join(CallAnalysis, Call.id == CallAnalysis.call_id)
-            .where(
-                *base_with_batch,
-                Call.status.in_(TERMINAL_STATUSES),
-                Call.batch_id.in_(batch_pks),
-                CallAnalysis.call_outcome.isnot(None),
-            )
-            .group_by(Call.batch_id, CallAnalysis.call_outcome)
-        )
-    ).all()
-    outcomes_by_batch: dict[uuid.UUID, dict[str, int]] = {}
-    for r in outcome_rows:
-        outcomes_by_batch.setdefault(r.batch_id, {})[r.call_outcome] = r.cnt
-
-    disposition_rows = (
-        await session.execute(
-            select(
-                Call.batch_id,
-                CallAnalysis.disposition_status,
-                func.count().label("cnt"),
-            )
-            .join(CallAnalysis, Call.id == CallAnalysis.call_id)
-            .where(
-                *base_with_batch,
-                Call.status.in_(TERMINAL_STATUSES),
-                Call.batch_id.in_(batch_pks),
-                CallAnalysis.disposition_status.isnot(None),
-            )
-            .group_by(Call.batch_id, CallAnalysis.disposition_status)
-        )
-    ).all()
-    dispositions_by_batch: dict[uuid.UUID, dict[str, int]] = {}
-    for r in disposition_rows:
-        dispositions_by_batch.setdefault(r.batch_id, {})[r.disposition_status] = r.cnt
+    counts_by_batch = await _fetch_result_counts(
+        session, Call.batch_id, base_with_batch
+    )
 
     results: list[BatchStats] = []
     for row in agg_rows:
-        p50, p90 = pct_by_batch.get(row.batch_pk, (None, None))
         avg_per_call = (
             round(float(row.total_cost) / int(row.total), 4) if row.total else 0.0
         )
@@ -530,19 +401,19 @@ async def get_by_batch(
                 duration=DurationStats(
                     total_seconds=round(float(row.total_duration), 2),
                     avg_seconds=round(float(row.avg_duration), 2),
-                    p50_seconds=round(float(p50), 2) if p50 is not None else None,
-                    p90_seconds=round(float(p90), 2) if p90 is not None else None,
+                    p50_seconds=round(float(row.p50), 2)
+                    if row.p50 is not None
+                    else None,
+                    p90_seconds=round(float(row.p90), 2)
+                    if row.p90 is not None
+                    else None,
                 ),
                 cost=CostStats(
                     total=round(float(row.total_cost), 4),
                     avg_per_call=avg_per_call,
                     avg_per_connected=round(float(row.avg_cost_connected), 4),
                 ),
-                outcomes=_outcome_breakdown(
-                    outcomes_by_batch.get(row.batch_pk, {}),
-                    dispositions_by_batch.get(row.batch_pk, {}),
-                    terminal,
-                ),
+                outcomes=_outcome_breakdown(counts_by_batch[row.batch_pk], terminal),
             )
         )
     return results

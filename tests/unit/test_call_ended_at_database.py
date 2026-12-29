@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from app.db.models import Batch
-from app.services import store
+from app.services import call_sync, store
 from tests.unit.test_refined_transcript_database import (  # noqa: F401
     _Tenant,
     model,
@@ -54,3 +54,28 @@ async def test_a_finished_call_keeps_its_end_until_its_status_changes(
     assert await ended_after("no-answer", second) == datetime.fromisoformat(first)
     # Dialled again under the same execution: a new end.
     assert await ended_after("completed", second) == datetime.fromisoformat(second)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_call_is_saved_whole_and_finishes_once(
+    tenant: _Tenant,  # noqa: F811
+) -> None:
+    batch = Batch(
+        client_id=tenant.client_id, agent_id="agent-1", voice_batch_id=f"{uuid.uuid4()}"
+    )
+    payload = {
+        "id": f"exec-{uuid.uuid4()}",
+        "batch_id": batch.voice_batch_id,
+        "status": "completed",
+        "transcript": "user: yes",
+    }
+    async with tenant.sessions() as session:
+        session.add(batch)
+        await session.flush()
+        call, finished = await call_sync.sync_execution(session, payload)
+        assert call is not None and finished
+        assert (call.batch_id, call.agent_id) == (batch.id, "agent-1")
+        assert (call.status, call.transcript) == ("completed", "user: yes")
+        same, finished_again = await call_sync.sync_execution(session, payload)
+        assert same is call and not finished_again
+        await session.rollback()

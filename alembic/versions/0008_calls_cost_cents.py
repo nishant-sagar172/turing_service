@@ -15,6 +15,7 @@ Revises: 0007_calls_client_created_index
 Create Date: 2026-08-12
 
 """
+
 from alembic import op
 import sqlalchemy as sa
 

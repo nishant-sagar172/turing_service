@@ -22,6 +22,14 @@ TERMINAL_STATUSES: frozenset[str] = CONNECTED_STATUSES | NOT_CONNECTED_STATUSES
 BATCH_TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"completed", "stopped", "failed", "cancelled", "canceled"}
 )
+# Its calls not dialled by then never will be.
+BATCH_ENDED_EARLY_STATUSES: frozenset[str] = (
+    BATCH_TERMINAL_STATUSES - CONNECTED_STATUSES
+) | {"deleted"}
+BATCH_ENDED_STATUSES: frozenset[str] = BATCH_ENDED_EARLY_STATUSES | CONNECTED_STATUSES
+
+# The hangup reason of a call closed because the voice engine never gave its result.
+NO_RESULT_REASON = "no_result_received"
 
 
 def normalize_batch_status(raw: str | None) -> str | None:

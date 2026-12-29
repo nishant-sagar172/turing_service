@@ -119,3 +119,8 @@ class BatchSummary(BaseModel):
     execution_status: dict[str, Any] | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    calls_closed_as: str | None = Field(
+        default=None,
+        description="Final status of its calls that were never started: 'cancelled' "
+        "or 'failed' (no result). Null while they may still be dialled.",
+    )

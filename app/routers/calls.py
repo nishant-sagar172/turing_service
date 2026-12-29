@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import TenantContext
@@ -31,7 +31,6 @@ from app.services.dispositions import legacy_outcome_filter_values
 from app.services.refined_transcript import describe_refinement
 from app.services.call_sync import complete_call, sync_execution
 from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
-from app.services.tenants import get_config
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -84,7 +83,7 @@ async def list_calls(
     tenant: TenantContext = Depends(get_current_tenant),
     session: AsyncSession = Depends(get_session),
 ) -> CallListResponse:
-    filters = [Call.client_id == tenant.client_id]
+    filters = [Call.client_id == tenant.client_id, Call.voice_call_id.isnot(None)]
     if agent_id:
         filters.append(Call.agent_id == agent_id)
     if batch_id:
@@ -168,7 +167,7 @@ async def get_call(
             payload = await voice_engine.get_execution(execution_id)
             if isinstance(payload, dict):
                 synced_call, just_finished = await sync_execution(
-                    session, payload, client_id=tenant.client_id
+                    session, payload, existing=call
                 )
                 call = synced_call or call
                 if just_finished:
@@ -177,21 +176,8 @@ async def get_call(
         except VoiceEngineError:
             pass
 
-    analysis_row = (
-        await session.execute(
-            select(CallAnalysis).where(CallAnalysis.call_id == call.id)
-        )
-    ).scalar_one_or_none()
-
-    await session.refresh(call, attribute_names=["batch"])
-    from_number = call.from_number or (call.batch.from_number if call.batch else None)
-
-    # A sync in this request expires it, and async sessions cannot lazy-load.
-    if "updated_at" in inspect(call).expired_attributes:
-        await session.refresh(call, attribute_names=["updated_at"])
-
     refined_transcript, refined_status = describe_refinement(
-        call, await get_config(session, tenant.client_id)
+        call, await client_settings.get(tenant.client_id)
     )
 
     return CallDetail(
@@ -202,14 +188,15 @@ async def get_call(
         agent_id=call.agent_id,
         batch_id=call.batch_id,
         contact_number=call.contact_number,
-        from_number=from_number,
+        from_number=call.from_number
+        or (call.batch.from_number if call.batch else None),
         status=call.status,
         duration=call.duration,
         cost=call.cost,
         hangup_reason=call.hangup_reason,
         recording_url=call.recording_url,
         created_at=call.created_at.isoformat() if call.created_at else None,
-        analysis=_analysis_result(analysis_row),
+        analysis=_analysis_result(call.analysis),
         transcript=call.transcript,
         extracted_data=call.extracted_data,
         patient_ref=call.patient_ref,

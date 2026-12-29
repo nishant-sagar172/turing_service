@@ -8,6 +8,7 @@ import types
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks, FastAPI
@@ -19,20 +20,17 @@ from app.dependencies import get_current_tenant
 from app.routers import admin as admin_router
 from app.routers import calls as calls_router
 from app.routers import me as me_router
-from app.services import tenants
+from app.services import client_settings, tenants
 
 CODES = ["kn", "hi", "ta", "te", "ml", "mr", "bn", "gu", "pa", "or"]
 
 
 class _Session:
-    async def refresh(self, _row: Any, **_kwargs: Any) -> None:
-        return None
-
     async def flush(self) -> None:
         return None
 
-    async def execute(self, _statement: Any) -> Any:
-        return types.SimpleNamespace(scalar_one_or_none=lambda: None)
+    async def commit(self) -> None:
+        return None
 
 
 @pytest.fixture
@@ -43,7 +41,8 @@ def config(monkeypatch: pytest.MonkeyPatch) -> ClientConfig:
         return stored
 
     monkeypatch.setattr(tenants, "get_config", get_config)
-    monkeypatch.setattr(calls_router, "get_config", get_config)
+    monkeypatch.setattr(client_settings, "get", get_config)
+    monkeypatch.setattr(client_settings, "refresh", AsyncMock())
     return stored
 
 

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.db.models import AgentCatalog, ClientAgentConfig, ClientConfig
 from app.services.client_settings import SettingMissingError
-from app.services.voice_engines import VoiceEngines
+from app.services.voice_engines import VoiceEngines, agent_clients
 
 logger = logging.getLogger("turing.calling_hours")
 
@@ -94,12 +94,18 @@ async def ensure(
 
 async def ensure_all(session: AsyncSession, voice_engines: VoiceEngines) -> None:
     """Bring every agent in use to its hours, for campaigns already scheduled."""
-    for agent, start, end in (await session.execute(_WRONG_HOURS)).all():
+    wrong = (await session.execute(_WRONG_HOURS)).all()
+    if not wrong:
+        return
+    clients = await agent_clients(
+        session, [agent.voice_agent_id for agent, *_ in wrong]
+    )
+    for agent, start, end in wrong:
         if start >= end:
             logger.error("No common calling hours for agent %s", agent.voice_agent_id)
             continue
         try:
-            engine = await voice_engines.for_agent(session, agent.voice_agent_id)
+            engine = await voice_engines.for_client(clients[agent.voice_agent_id])
             await _set(agent, engine, Hours(start, end))
         except (VoiceEngineError, SettingMissingError) as exc:
             logger.error(

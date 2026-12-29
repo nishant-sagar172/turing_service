@@ -88,7 +88,6 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         "total_cost": 250,
         "conversation_duration": 42,
         "batch_run_details": {"retry_count": 2, "batch_id": "b1"},
-        "created_at": "2024-01-23T01:14:37Z",
         "updated_at": "2024-01-23T01:16:00Z",
     }
 
@@ -106,7 +105,6 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         "duration": 42,
         "hangup_reason": "user_hangup",
         "retry_count": 2,
-        "voice_created_at": datetime(2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc),
         "ended_at": datetime(2024, 1, 23, 1, 16, tzinfo=timezone.utc),
     }
 
@@ -114,16 +112,18 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
 @pytest.mark.parametrize("raw", [None, "", "not a date", 1705972477])
 def test_unusable_execution_timestamp_is_ignored(raw: object) -> None:
     assert (
-        store._call_fields_from_execution({"created_at": raw})["voice_created_at"]
+        store._call_fields_from_execution({"status": "failed", "updated_at": raw})[
+            "ended_at"
+        ]
         is None
     )
 
 
 def test_execution_timestamp_without_offset_is_utc() -> None:
-    fields = store._call_fields_from_execution({"created_at": "2024-01-23T01:14:37"})
-    assert fields["voice_created_at"] == datetime(
-        2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc
+    fields = store._call_fields_from_execution(
+        {"status": "failed", "updated_at": "2024-01-23T01:14:37"}
     )
+    assert fields["ended_at"] == datetime(2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------

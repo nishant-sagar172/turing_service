@@ -23,14 +23,7 @@ async def place_call(
     validate: bool | None = None,
 ) -> MakeCallResponse:
     """Validate, dispatch to the voice engine, and persist the call row."""
-    if not await agent_sync.is_agent_enabled(session, client_id, body.agent_id):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "agent_not_enabled",
-                "message": f"Agent '{body.agent_id}' is not enabled for this client.",
-            },
-        )
+    overrides = await agent_sync.variables_if_enabled(session, client_id, body.agent_id)
 
     config = await client_settings.get(client_id)
     if body.from_phone_number is not None:
@@ -40,12 +33,7 @@ async def place_call(
     warnings: list[str] = []
     do_validate = config.validate_agent_variables if validate is None else validate
     if do_validate and body.user_data:
-        contract = await resolve_variables(
-            voice_engine,
-            body.agent_id,
-            session=session,
-            client_id=client_id,
-        )
+        contract = await resolve_variables(voice_engine, body.agent_id, overrides)
         provided = set(body.user_data.keys())
         missing, extra = check(provided, contract)
         if missing:

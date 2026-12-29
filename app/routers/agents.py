@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import TenantContext
@@ -36,18 +36,8 @@ async def get_agent_variables(
     voice_engine: VoiceEngineClient = Depends(get_voice_engine),
     session: AsyncSession = Depends(get_session),
 ) -> AgentVariables:
-    if not await agent_sync.is_agent_enabled(session, tenant.client_id, agent_id):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "agent_not_enabled",
-                "message": f"Agent '{agent_id}' is not enabled for this client.",
-            },
-        )
-    contract = await resolve_variables(
-        voice_engine,
-        agent_id,
-        session=session,
-        client_id=tenant.client_id,
+    overrides = await agent_sync.variables_if_enabled(
+        session, tenant.client_id, agent_id
     )
+    contract = await resolve_variables(voice_engine, agent_id, overrides)
     return AgentVariables(agent_id=agent_id, **contract)

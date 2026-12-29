@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
-from sqlalchemy import select, update
+from sqlalchemy import literal, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -100,23 +100,10 @@ class VoiceEngines:
     async def for_agent(
         self, session: AsyncSession, voice_agent_id: str
     ) -> VoiceEngineClient:
-        """The engine an agent is on: a customer of its account, or one that uses it."""
-        in_account = (
-            select(ClientConfig.client_id)
-            .join(
-                AgentCatalog,
-                AgentCatalog.voice_account_id == ClientConfig.voice_account_id,
-            )
-            .where(AgentCatalog.voice_agent_id == voice_agent_id)
-        )
-        using_it = select(ClientAgentConfig.client_id).where(
-            ClientAgentConfig.voice_agent_id == voice_agent_id,
-            ClientAgentConfig.enabled.is_(True),
-        )
-        for query in (in_account, using_it):
-            client_id = await session.scalar(query.limit(1))
-            if client_id is not None:
-                return await self.for_client(client_id)
+        """The engine an agent is on."""
+        client_id = (await agent_clients(session, [voice_agent_id])).get(voice_agent_id)
+        if client_id is not None:
+            return await self.for_client(client_id)
         holders, _ = await self.key_holders()
         if len(holders) == 1:
             return holders[0].engine
@@ -165,6 +152,31 @@ class VoiceEngines:
     async def aclose(self) -> None:
         for engine in self._engines.values():
             await engine.aclose()
+
+
+async def agent_clients(
+    session: AsyncSession, voice_agent_ids: list[str]
+) -> dict[str, uuid.UUID]:
+    """A client whose key reaches each agent: one of its account, else one using it."""
+    in_account = (
+        select(AgentCatalog.voice_agent_id, ClientConfig.client_id, literal(1))
+        .join(
+            ClientConfig,
+            ClientConfig.voice_account_id == AgentCatalog.voice_account_id,
+        )
+        .where(AgentCatalog.voice_agent_id.in_(voice_agent_ids))
+    )
+    using_it = select(
+        ClientAgentConfig.voice_agent_id, ClientAgentConfig.client_id, literal(0)
+    ).where(
+        ClientAgentConfig.voice_agent_id.in_(voice_agent_ids),
+        ClientAgentConfig.enabled.is_(True),
+    )
+    rows = (await session.execute(union_all(in_account, using_it))).all()
+    return {
+        voice_agent_id: client_id
+        for voice_agent_id, client_id, _ in sorted(rows, key=lambda row: row[2])
+    }
 
 
 async def _account_id(engine: VoiceEngineClient) -> str:

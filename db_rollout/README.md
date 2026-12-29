@@ -62,11 +62,11 @@ already has customers, and leaves those as they are. It can be run again: a cust
 
 ## Existing customer, on the same server
 
-The scripts read the database and do what it needs, with no questions when run unattended:
+The scripts read the database and do what it needs, asking only whether it is the right database (`--yes`: nothing):
 
     bash db_rollout/pre_db_cleanup.sh  --customer batra --db turing_db --docker turing-prod-postgres --yes
     # deploy, wait 3 minutes
-    bash db_rollout/post_db_cleanup.sh --customer batra --db turing_db --docker turing-prod-postgres --yes --delete-old-data
+    bash db_rollout/post_db_cleanup.sh --customer batra --db turing_db --docker turing-prod-postgres --yes
 
 ### 1. Rehearse on a copy (optional, same scripts)
 
@@ -85,8 +85,7 @@ The scripts read the database and do what it needs, with no questions when run u
 1. Run `pre_db_cleanup.sh` in the server's checkout, where `.env.prod` is (container `turing-prod-postgres`, database `turing_db`).
 2. Deploy. The GitHub deploy also takes a backup and runs the migrations; it finds them already done.
 3. Check the console (the Dashboard tries every client's Bolna key), sync the agents, and check one real call from Kalaam to its result.
-4. Wait 3 minutes, then run `post_db_cleanup.sh`. It shows what it will delete and asks. `--yes` does not
-   cover this question; `--delete-old-data` does.
+4. Wait 3 minutes, then run `post_db_cleanup.sh`. It takes a backup and deletes what is no longer used.
    Do not change a client's webhook secret between the two scripts.
 5. Do it soon after the deploy: until then, a client that has old request log rows cannot be deleted in
    the console.
@@ -111,12 +110,14 @@ affect it). After it, the previous version needs its backup restored, and calls 
 
 | Script | Step | Added |
 |---|---|---|
-| pre | Migrations `0024` to `0027`: `calls.voice_created_at`, the provider's time for the call; `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
+| pre | Migrations `0024` to `0027`: `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
 | pre | Migration `0028`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
 | pre | Migration `0029`: `client_setup_lists` also holds each centre's pathways, WhatsApp escalation types and its hospital and centre details with working hours, empty until its Kalaam sends them | 2026-12-29 |
 | pre | Migration `0030`: each client's own Google key in `client_config` | 2026-12-29 |
 | pre | Migration `0032`: each client's calling hours in `client_config`, 9 am to 8 pm to start with, and the hours each agent has in Bolna | 2026-12-29 |
 | pre | Calling hours: a client whose agents already have hours in Bolna keeps them (the hours they have in common), read from `agent_catalog.snapshot`. Check the hours it prints; change them in the console | 2026-12-29 |
+| pre | Migration `0033`: `call_analysis.agent_id` may be empty; the new version no longer fills it | 2026-12-29 |
+| pre | Migration `0034`: `client_config.no_response_hours`, 72 to start with: how long a call or campaign may go without a result before it is closed as failed. Calls and campaigns still open after the client's `results_lookback_days` (7) are closed now, and its Kalaam is told; older finished results that were never sent stay unsent | 2026-12-29 |
 | pre | Migration `0031`: `calls.ended_at`, when the call ended, empty for old calls | 2026-12-29 |
 | pre and post | Every client has its own keys and call settings: clients without a Bolna key get the server's, encrypted, with its AI key for their provider if they have none that works, its caller number if they have none, and their webhook secret encrypted, and the server's Google key for refined transcripts if it has one. Stops if another key is missing | 2026-12-28 |
 | pre | Check: caller numbers used in the last 90 days that are neither assigned to the client nor its default. The new version refuses them; assign them in the console. Nothing is changed | 2026-12-29 |
@@ -124,9 +125,10 @@ affect it). After it, the previous version needs its backup restored, and calls 
 | pre | Customer ID: the client gets the `CLIENT_NAME` of its Kalaam as its ID (`clients.slug`). It finds the client by its ID or name ("Batra Hospital" for `batra`); without `--yes` it asks. If no single client fits, the script does the rest and ends with an error | 2026-12-28 |
 | post | Every client has its settings: fills in a client the old version added after the pre script | 2026-12-28 |
 | post | Deleted: the extra prompt text (`client_config.analysis_prompt_hint`), without asking | 2026-12-28 |
-| post | Old calls get `voice_created_at` from their raw record; `updated_at` is left as it is | 2026-12-28 |
 | post | Deleted: `batches.recipients_snapshot`, `calls.raw_payload`, `call_analysis.raw_llm_response`, `agent_catalog.snapshot`, `phone_number_catalog.snapshot`, `clients.approved_by`, `client_config.visible_fields`, `agent_catalog.first_seen_at`, `calls.cost_cents`, `batches.mode`, `batches.retry_config`, `client_api_keys.expires_at`, tables `request_logs` and `agent_drift_events` | 2026-12-28 |
 | post | Six indexes no search uses are removed from `calls` and `call_analysis`; no data is touched | 2026-12-28 |
+| post | Deleted: what was saved and never read, `calls.voice_created_at` and `call_analysis.agent_id`, `batch_id`, `created_at` and `updated_at` (the call has its agent and campaign, `analyzed_at` the time), without asking | 2026-12-29 |
+| post | Deleted: `client_config.results_lookback_days`; results are now sent until the client takes them | 2026-12-29 |
 
 By hand, not in the scripts, where they exist:
 

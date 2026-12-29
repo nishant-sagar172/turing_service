@@ -96,7 +96,7 @@ class ClientConfigUpdate(BaseModel):
     webhook_timeout_seconds: float | None = None
     webhook_max_failures: int | None = None
     results_per_pass: int | None = None
-    results_lookback_days: int | None = None
+    no_response_hours: int | None = Field(default=None, ge=1)
     validate_agent_variables: bool | None = None
     voice_engine_timeout_seconds: float | None = None
     voice_engine_max_attempts: int | None = None
@@ -151,7 +151,7 @@ class ClientConfigResponse(BaseModel):
     webhook_timeout_seconds: float
     webhook_max_failures: int
     results_per_pass: int
-    results_lookback_days: int
+    no_response_hours: int
 
 
 class SetAgentsRequest(BaseModel):

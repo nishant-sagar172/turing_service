@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import generate_api_key, invalidate_cache
@@ -184,6 +184,20 @@ def revoke_key(key: ClientApiKey) -> None:
     invalidate_cache(key.key_hash)
 
 
+async def get_client_and_key_count(
+    session: AsyncSession, client_id: uuid.UUID
+) -> tuple[Client, int] | None:
+    active_keys = (
+        select(func.count(ClientApiKey.id))
+        .where(ClientApiKey.client_id == client_id, ClientApiKey.status == "active")
+        .scalar_subquery()
+    )
+    row = (
+        await session.execute(select(Client, active_keys).where(Client.id == client_id))
+    ).one_or_none()
+    return (row[0], row[1]) if row else None
+
+
 async def get_config(
     session: AsyncSession, client_id: uuid.UUID
 ) -> ClientConfig | None:
@@ -205,15 +219,13 @@ async def get_or_create_config(
 
 
 async def update_config(
-    session: AsyncSession, client_id: uuid.UUID, **fields: Any
-) -> ClientConfig:
-    config = await get_or_create_config(session, client_id)
+    session: AsyncSession, config: ClientConfig, **fields: Any
+) -> None:
     for key, value in fields.items():
         setattr(
             config, key, value
         )  # None is intentional — explicit null clears the column
     await session.flush()
-    return config
 
 
 def get_transcript_language(config: ClientConfig | None) -> str | None:

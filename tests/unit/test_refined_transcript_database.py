@@ -22,12 +22,20 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.db.models import Base, Batch, Call, CallAnalysis, Client, ClientConfig
+from app.db.models import (
+    Base,
+    Batch,
+    Call,
+    CallAnalysis,
+    Client,
+    ClientConfig,
+    ClientSetupLists,
+)
 from app.db.session import get_session
 from app.dependencies import get_current_tenant
 from app.routers import calls as calls_router
 from app.services import refined_transcript as service
-from app.services import tenants
+from app.services import client_settings, tenants
 from app.transcript_agent import agent
 from app.transcript_agent.config import TranscriptAgentSettings
 from app.transcript_agent.schemas import RefinedTurn, RefinedTurns
@@ -94,8 +102,10 @@ class _Tenant:
     async def set_language(self, language: str | None) -> None:
         async with self.sessions() as session:
             await tenants.set_transcript_language(session, self.client_id, language)
-            await tenants.update_config(session, self.client_id, google_api_key_enc="k")
+            config = await tenants.get_or_create_config(session, self.client_id)
+            await tenants.update_config(session, config, google_api_key_enc="k")
             await session.commit()
+        await client_settings.refresh()
 
     async def call(self, call_id: uuid.UUID) -> Call:
         async with self.sessions() as session:
@@ -137,10 +147,12 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Tenant]:
                 Batch.__table__,
                 Call.__table__,
                 CallAnalysis.__table__,
+                ClientSetupLists.__table__,
             ],
         )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(service, "get_session_factory", lambda: sessions)
+    monkeypatch.setattr(client_settings, "get_session_factory", lambda: sessions)
     owner = _Tenant(sessions)
     name = f"refinement-test-{owner.client_id}"
     async with sessions() as session:
@@ -151,6 +163,7 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Tenant]:
 
     async with sessions() as session:
         await session.execute(delete(Call).where(Call.client_id == owner.client_id))
+        await session.execute(delete(Batch).where(Batch.client_id == owner.client_id))
         await session.execute(
             delete(ClientConfig).where(ClientConfig.client_id == owner.client_id)
         )
@@ -166,14 +179,14 @@ async def test_concurrent_runs_pay_once(
     await tenant.set_language("kn")
     call_id = await tenant.add_call()
     both_have_read = asyncio.Barrier(2)
-    read_config = service.get_config
+    read_config = client_settings.get
 
-    async def read_together(*args: Any) -> ClientConfig | None:
-        config = await read_config(*args)
+    async def read_together(client_id: uuid.UUID) -> ClientConfig:
+        config = await read_config(client_id)
         await asyncio.wait_for(both_have_read.wait(), timeout=10)
         return config
 
-    monkeypatch.setattr(service, "get_config", read_together)
+    monkeypatch.setattr(client_settings, "get", read_together)
 
     await asyncio.gather(service.refine_call(call_id), service.refine_call(call_id))
 

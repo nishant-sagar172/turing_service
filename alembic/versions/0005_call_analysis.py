@@ -5,6 +5,7 @@ Revises: 0004_client_config_llm_columns
 Create Date: 2026-08-10
 
 """
+
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -30,10 +31,18 @@ def upgrade() -> None:
         sa.Column("model_used", sa.String(128), nullable=True),
         sa.Column("analyzed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("raw_llm_response", JSONB, nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True),
-                  server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True),
-                  server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.ForeignKeyConstraint(["call_id"], ["calls.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["client_id"], ["clients.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["batch_id"], ["batches.id"], ondelete="SET NULL"),

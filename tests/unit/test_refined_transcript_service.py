@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.db.models import Call, ClientConfig
+from app.db.models import Call, CallAnalysis, ClientConfig
 from app.services import call_sync
 from app.services import refined_transcript as service
 from app.transcript_agent import agent
@@ -151,7 +151,7 @@ class _World:
             return self.config
 
         monkeypatch.setattr(service, "get_session_factory", self.database.factory)
-        monkeypatch.setattr(service, "get_config", get_config)
+        monkeypatch.setattr(service.client_settings, "get", get_config)
         monkeypatch.setattr(
             service, "get_transcript_agent_settings", lambda: self.settings
         )
@@ -432,13 +432,21 @@ class _Completion:
         self.forwarded: list[Any] = []
         self.delivered = True
 
-        async def send(_call_id: uuid.UUID) -> bool:
-            if world.config is not None and world.config.webhook_url:
-                self.forwarded.append(_call_id)
-                if not self.delivered:
-                    return False
-            world.call.notified_at = datetime.now(timezone.utc)
-            return True
+        world.call.analysis = CallAnalysis(model_used="openai/test")
+
+        class Saved:
+            async def execute(self, _statement: Any) -> Any:
+                return types.SimpleNamespace(
+                    one_or_none=lambda: (world.call, "hospital")
+                )
+
+        @contextlib.asynccontextmanager
+        async def session() -> AsyncIterator[Saved]:
+            yield Saved()
+
+        async def forward(outcome: Any, **_kwargs: Any) -> bool:
+            self.forwarded.append(outcome)
+            return self.delivered
 
         async def update_call(_call_id: uuid.UUID, **values: Any) -> None:
             for name, value in values.items():
@@ -450,7 +458,8 @@ class _Completion:
 
         monkeypatch.setattr(call_sync, "_completion_semaphore", None)
         monkeypatch.setattr(call_sync, "try_lock", locked)
-        monkeypatch.setattr(call_sync, "_analyse_and_send", send)
+        monkeypatch.setattr(call_sync, "get_session_factory", lambda: session)
+        monkeypatch.setattr(call_sync.outcome_notifier, "forward_outcome", forward)
         monkeypatch.setattr(call_sync, "_update_call", update_call)
 
     async def complete(self) -> set[asyncio.Task[Any]]:

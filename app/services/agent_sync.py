@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from fastapi import HTTPException
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,23 +109,35 @@ async def list_client_agents(
     return [(config, catalog) for config, catalog in result.all()]
 
 
-async def is_agent_enabled(
+async def variables_if_enabled(
     session: AsyncSession, client_id: uuid.UUID, voice_agent_id: str
-) -> bool:
-    result = await session.execute(
-        select(ClientAgentConfig.enabled)
-        .join(
-            AgentCatalog,
-            ClientAgentConfig.voice_agent_id == AgentCatalog.voice_agent_id,
+) -> dict[str, Any]:
+    """The client's variable overrides for an agent; refuses one it may not use."""
+    row = (
+        await session.execute(
+            select(ClientAgentConfig.variable_overrides)
+            .join(
+                AgentCatalog,
+                ClientAgentConfig.voice_agent_id == AgentCatalog.voice_agent_id,
+            )
+            .where(
+                ClientAgentConfig.client_id == client_id,
+                ClientAgentConfig.voice_agent_id == voice_agent_id,
+                ClientAgentConfig.enabled.is_(True),
+                AgentCatalog.is_present.is_(True),
+            )
         )
-        .where(
-            ClientAgentConfig.client_id == client_id,
-            ClientAgentConfig.voice_agent_id == voice_agent_id,
-            ClientAgentConfig.enabled.is_(True),
-            AgentCatalog.is_present.is_(True),
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "agent_not_enabled",
+                "message": f"Agent '{voice_agent_id}' is not enabled for this client.",
+            },
         )
-    )
-    return result.scalar_one_or_none() is True
+    overrides = row.variable_overrides
+    return overrides if isinstance(overrides, dict) else {}
 
 
 async def set_client_agents(
@@ -150,19 +163,6 @@ async def set_client_agents(
                 enabled=True,
             )
         )
-
-
-async def get_variable_overrides(
-    session: AsyncSession, client_id: uuid.UUID, voice_agent_id: str
-) -> dict[str, Any]:
-    result = await session.execute(
-        select(ClientAgentConfig.variable_overrides).where(
-            ClientAgentConfig.client_id == client_id,
-            ClientAgentConfig.voice_agent_id == voice_agent_id,
-        )
-    )
-    overrides = result.scalar_one_or_none()
-    return overrides if isinstance(overrides, dict) else {}
 
 
 async def list_catalog(

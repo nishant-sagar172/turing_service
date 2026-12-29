@@ -12,14 +12,18 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta, timezone
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, CursorResult, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, joinedload
 
 from app.config import Settings
-from app.core.call_status import CONNECTED_STATUSES, TERMINAL_STATUSES
+from app.core.call_status import (
+    CONNECTED_STATUSES,
+    NO_RESULT_REASON,
+    TERMINAL_STATUSES,
+)
 from app.core.voice_engine import VoiceEngineError
 from app.db.locks import try_lock
 from app.db.models import Batch, Call, CallAnalysis, Client, ClientConfig
@@ -35,7 +39,8 @@ from app.services.analysis import (
 )
 from app.services.client_settings import SettingMissingError
 from app.services.refined_transcript import schedule_refinement
-from app.services.store import get_call_by_voice_id_global, upsert_call_from_execution
+from app.services.store import undialled_closed_as, upsert_call_from_execution
+from app.services.tenants import get_transcript_language
 from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.call_sync")
@@ -57,17 +62,13 @@ async def sync_execution(
     session: AsyncSession,
     execution: dict[str, Any],
     client_id: uuid.UUID | None = None,
+    *,
+    existing: Call | None = None,
+    batch: Batch | None = None,
 ) -> tuple[Call | None, bool]:
     """Upsert an execution; the flag is True only when this update made the call terminal."""
-    execution_id = execution.get("id") or execution.get("execution_id")
-    existing_call = (
-        await get_call_by_voice_id_global(session, str(execution_id))
-        if execution_id
-        else None
-    )
-    previous_status = existing_call.status if existing_call else None
-    call = await upsert_call_from_execution(
-        session, execution, client_id=client_id, existing=existing_call
+    call, previous_status = await upsert_call_from_execution(
+        session, execution, client_id=client_id, existing=existing, batch=batch
     )
     just_finished = (
         call is not None
@@ -135,7 +136,6 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> bool:
         if not done:
             # Moves it behind the client's other owed calls.
             await _update_call(call_id, updated_at=datetime.now(timezone.utc))
-        schedule_refinement(call_id)
         return done
 
 
@@ -159,13 +159,16 @@ async def _analyse_and_send(call_id: uuid.UUID) -> bool:
         return True
     call, customer_id = row
     config = await client_settings.get(call.client_id)
+    if _is_readable(call) and get_transcript_language(config):
+        schedule_refinement(call_id)
     correcting = _has_status_guess_only(call)
     if call.notified_at is not None and not correcting:
         return True
 
     # No database connection is held while the AI or the client's webhook answers.
     analysis = call.analysis
-    if analysis is None or correcting:
+    given_up = call.hangup_reason == NO_RESULT_REASON
+    if (analysis is None or correcting) and not given_up:
         try:
             fields = await _classify(call, config)
         except AnalysisUnavailable:
@@ -231,13 +234,33 @@ async def notify_batch_status(batch_id: uuid.UUID) -> bool:
         return done
 
 
-async def _update_batch(
-    batch_id: uuid.UUID, *conditions: ColumnElement[bool], **values: Any
-) -> None:
+async def _update_batch(batch_id: uuid.UUID, **values: Any) -> None:
     async with get_session_factory()() as session:
         await session.execute(
-            update(Batch).where(Batch.id == batch_id, *conditions).values(**values)
+            update(Batch).where(Batch.id == batch_id).values(**values)
         )
+        await session.commit()
+
+
+async def _batch_status_sent(batch: Batch, calls_closed_as: str | None) -> None:
+    """Record what the client accepted; anything that changed meanwhile stays owed."""
+    now = datetime.now(timezone.utc)
+    async with get_session_factory()() as session:
+        sent = await session.execute(
+            update(Batch)
+            .where(Batch.id == batch.id, Batch.updated_at == batch.updated_at)
+            .values(notified_at=now)
+        )
+        if cast(CursorResult[Any], sent).rowcount and calls_closed_as:
+            await session.execute(
+                update(Call)
+                .where(
+                    Call.batch_id == batch.id,
+                    Call.voice_call_id.is_(None),
+                    Call.notified_at.is_(None),
+                )
+                .values(notified_at=now)
+            )
         await session.commit()
 
 
@@ -250,28 +273,28 @@ async def _send_batch_status(batch_id: uuid.UUID) -> bool:
                 .where(Batch.id == batch_id)
             )
         ).one_or_none()
-    if row is None:
-        return True
-    batch, customer_id = row
-    if batch.notified_at is not None:
-        return True
-    config = await client_settings.get(batch.client_id)
+        if row is None:
+            return True
+        batch, customer_id = row
+        if batch.notified_at is not None:
+            return True
+        config = await client_settings.get(batch.client_id)
+        calls_closed_as = await undialled_closed_as(
+            session, batch, config.no_response_hours
+        )
 
     if config.webhook_url:
         if not await outcome_notifier.forward_outcome(
-            outcome_notifier.build_batch_event(batch, customer_id=customer_id),
+            outcome_notifier.build_batch_event(
+                batch, customer_id=customer_id, calls_closed_as=calls_closed_as
+            ),
             webhook_url=outcome_notifier.batch_event_url(config.webhook_url),
             webhook_secret=client_settings.secret(config, "webhook_secret"),
             timeout_seconds=config.webhook_timeout_seconds,
         ):
             return False
         logger.info("Batch %s status=%s sent", batch.voice_batch_id, batch.status)
-    # A status that changed while this one was being sent stays owed.
-    await _update_batch(
-        batch_id,
-        Batch.status == batch.status,
-        notified_at=datetime.now(timezone.utc),
-    )
+    await _batch_status_sent(batch, calls_closed_as)
     return True
 
 
@@ -308,12 +331,6 @@ async def _send_owed(
     return sum(await asyncio.gather(*map(_send_client, by_client.values())))
 
 
-def _recent_enough() -> ColumnElement[bool]:
-    """The call is within its client's own retry period (joined client_config)."""
-    days = ClientConfig.results_lookback_days
-    return Call.created_at >= func.now() - func.make_interval(0, 0, 0, days)
-
-
 async def _owed_per_client(
     session: AsyncSession,
     columns: tuple[
@@ -347,6 +364,13 @@ async def _owed_per_client(
     return [Owed(*row) for row in result.all()]
 
 
+def gives_up(silent_for: timedelta, limit: timedelta, error: Exception | None) -> bool:
+    """Past the limit; twice the limit while the voice engine cannot be asked."""
+    status = getattr(error, "status_code", None)
+    refused = status is not None and 400 <= status < 500 and status != 429
+    return silent_for > (limit if error is None or refused else 2 * limit)
+
+
 async def recover_unnotified_batches(session: AsyncSession, settings: Settings) -> int:
     """Re-drive delivery for batches whose current status was never confirmed sent."""
     owed = await _owed_per_client(
@@ -360,30 +384,28 @@ async def recover_unnotified_batches(session: AsyncSession, settings: Settings) 
 async def sync_open_single_calls(
     session: AsyncSession, voice_engines: VoiceEngines, settings: Settings
 ) -> int:
-    """Refresh open single calls from the voice engine; complete the ones that finished."""
+    """Refresh open single calls from the voice engine; complete the ones that finished,
+    and close those without a result for ``client_config.no_response_hours``."""
     open_calls = (
-        (
-            await session.execute(
-                select(Call)
-                .join(ClientConfig, ClientConfig.client_id == Call.client_id)
-                .where(
-                    Call.batch_id.is_(None),
-                    Call.voice_call_id.isnot(None),
-                    Call.status.notin_(TERMINAL_STATUSES),
-                    _recent_enough(),
-                )
-                .order_by(Call.created_at)
-                .limit(settings.open_calls_per_pass)
+        await session.execute(
+            select(Call, ClientConfig.no_response_hours)
+            .join(ClientConfig, ClientConfig.client_id == Call.client_id)
+            .where(
+                Call.batch_id.is_(None),
+                Call.voice_call_id.isnot(None),
+                Call.status.notin_(TERMINAL_STATUSES),
             )
+            .order_by(Call.created_at)
+            .limit(settings.open_calls_per_pass)
         )
-        .scalars()
-        .all()
-    )
+    ).all()
 
     # Release the connection while the voice engine answers.
     await session.commit()
-    executions: list[tuple[uuid.UUID, dict[str, Any]]] = []
-    for open_call in open_calls:
+    executions: dict[uuid.UUID, dict[str, Any]] = {}
+    for open_call, hours in open_calls:
+        error: Exception | None = None
+        execution = None
         try:
             voice_engine = await voice_engines.for_client(open_call.client_id)
             execution = await voice_engine.get_execution(str(open_call.voice_call_id))
@@ -391,18 +413,34 @@ async def sync_open_single_calls(
             logger.warning(
                 "could not fetch execution %s: %s", open_call.voice_call_id, exc
             )
-            continue
+            error = exc
         if isinstance(execution, dict):
-            executions.append((open_call.client_id, execution))
+            executions[open_call.id] = execution
+            if execution.get("status") in TERMINAL_STATUSES:
+                continue
+        silent_for = datetime.now(timezone.utc) - open_call.created_at
+        if gives_up(silent_for, timedelta(hours=hours), error):
+            executions[open_call.id] = {
+                "id": open_call.voice_call_id,
+                "status": "failed",
+                "telephony_data": {"hangup_reason": NO_RESULT_REASON},
+            }
 
+    # A webhook can have changed them in the meantime.
+    calls = await session.scalars(
+        select(Call)
+        .where(Call.id.in_(executions))
+        .execution_options(populate_existing=True)
+    )
     finished_call_ids: list[uuid.UUID] = []
-    for client_id, execution in executions:
+    for saved_call in calls.all():
+        execution = executions[saved_call.id]
         # Per-item isolation: a malformed execution must roll back only its own
         # savepoint, not discard every other call's update in this pass.
         try:
             async with session.begin_nested():
                 call, just_finished = await sync_execution(
-                    session, execution, client_id=client_id
+                    session, execution, existing=saved_call
                 )
         except Exception:
             logger.exception(
@@ -429,7 +467,8 @@ async def recover_unnotified_calls(session: AsyncSession, settings: Settings) ->
         (Call.client_id, Call.id, Call.updated_at),
         Call.status.in_(TERMINAL_STATUSES),
         Call.notified_at.is_(None),
-        _recent_enough(),
+        # One never started is reported with its campaign's status.
+        Call.voice_call_id.isnot(None),
     )
     return await _send_owed(
         owed,

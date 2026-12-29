@@ -17,7 +17,7 @@ from pydantic import ValidationError
 import app.db.session as db_session
 from app import middleware
 from app.auth import TenantContext
-from app.db.models import Batch, Call
+from app.db.models import Batch, Call, ClientConfig
 from app.dependencies import get_center_id, require_patient_id
 from app.routers import calls
 from app.schemas.admin import CreateClientRequest
@@ -111,7 +111,8 @@ def test_results_carry_the_customer_centre_and_patient() -> None:
     )
     named = {"customer_id": "hospital", "center_id": str(CENTER)}
     assert outcome.items() >= {**named, "patient_id": str(PATIENT)}.items()
-    assert build_batch_event(batch, customer_id="hospital").items() >= named.items()
+    event = build_batch_event(batch, customer_id="hospital", calls_closed_as="failed")
+    assert event.items() >= {**named, "calls_closed_as": "failed"}.items()
 
 
 def test_the_customer_id_is_kept_as_kalaam_sends_it() -> None:
@@ -126,11 +127,12 @@ def test_one_calls_details_carry_the_customer_centre_and_patient(
 ) -> None:
     call = Call(agent_id="a", status="completed", patient_id=PATIENT, batch=batch)
     monkeypatch.setattr(calls, "get_call_by_voice_id", AsyncMock(return_value=call))
-    session = MagicMock(refresh=AsyncMock(), execute=AsyncMock())
-    session.execute.return_value.scalar_one_or_none = lambda: None
+    monkeypatch.setattr(
+        calls.client_settings, "get", AsyncMock(return_value=ClientConfig())
+    )
     tenant = TenantContext(uuid.UUID(int=3), "hospital", "Hospital", "active")
     detail = asyncio.run(
-        calls.get_call("x", MagicMock(), tenant, MagicMock(), MagicMock(), session)
+        calls.get_call("x", MagicMock(), tenant, MagicMock(), MagicMock(), MagicMock())
     )
     assert (detail.customer_id, detail.patient_id) == ("hospital", PATIENT)
     assert detail.center_id == (CENTER if batch else None)

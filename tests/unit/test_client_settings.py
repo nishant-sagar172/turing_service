@@ -31,7 +31,7 @@ _VALUES: dict[str, Any] = {
     "webhook_timeout_seconds": 10.0,
     "webhook_max_failures": 3,
     "results_per_pass": 200,
-    "results_lookback_days": 7,
+    "no_response_hours": 72,
     "call_start_hour": 9,
     "call_end_hour": 20,
 }

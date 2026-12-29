@@ -122,8 +122,13 @@ def build_outcome(
     }
 
 
-def build_batch_event(batch: Batch, *, customer_id: str) -> dict[str, Any]:
-    """Batch lifecycle change forwarded to a client's webhook (no call id)."""
+def build_batch_event(
+    batch: Batch, *, customer_id: str, calls_closed_as: str | None
+) -> dict[str, Any]:
+    """Batch lifecycle change forwarded to a client's webhook (no call id).
+
+    ``calls_closed_as`` is the final status of its calls that were never started.
+    """
     return {
         "event": "batch.status",
         "customer_id": customer_id,
@@ -133,6 +138,7 @@ def build_batch_event(batch: Batch, *, customer_id: str) -> dict[str, Any]:
         "valid_contacts": batch.valid_count,
         "total_contacts": batch.total_count,
         "scheduled_at": batch.scheduled_at,
+        "calls_closed_as": calls_closed_as,
     }
 
 

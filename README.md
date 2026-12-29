@@ -85,7 +85,8 @@ does not check that a number is sensible.
 | `analysis_hold_hours` | `24` | How long a result waits for an LLM that is down |
 | `webhook_timeout_seconds` | `10` | How long Kalaam has to accept a result |
 | `webhook_max_failures` | `3` | Failures in a row after which it is left until the next pass |
-| `results_per_pass`, `results_lookback_days` | `200`, `7` | Unsent results retried in one pass, and how old they may be |
+| `results_per_pass` | `200` | Unsent results retried in one pass |
+| `no_response_hours` | `72` | How long a call or campaign may go without a result before it is closed as failed; a later result still replaces that |
 | `default_workflow_code` | `opd` | When a campaign names no workflow |
 
 ## API

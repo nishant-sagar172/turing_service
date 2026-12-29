@@ -55,29 +55,13 @@ else
     run_sql_step 2026-12-28_extra_prompt_text_dropped.sql
 fi
 
-begin_step "Old calls get the provider's call time"
-if ! column_exists calls raw_payload; then
-    record "already done"
-elif [ "$(sql_value "SELECT count(*) FROM calls WHERE voice_created_at IS NULL
-                     AND pg_input_is_valid(raw_payload->>'created_at', 'timestamptz')")" = 0 ]; then
-    record "already done - no call is missing it"
-else
-    run_sql_step 2026-12-28_call_time_from_raw_payload.sql
-fi
-
 if ! column_exists calls raw_payload; then
     begin_step "Delete the data nothing uses"
     record "already done"
 else
     backup_step
     begin_step "Delete the data nothing uses"
-    psql_cmd -f - < "$SQL_DIR/2026-12-28_unused_data_count.sql" 2>&1 | tee "$STEP_LOG" | sed 's/^/      /' || fail_step
-    note "This is permanent. After it, the data is only in the backup."
-    if [ "$DELETE_OLD_DATA" = 1 ] || ask "Delete all of this from $DB?"; then
-        run_sql_step 2026-12-28_unused_data_dropped.sql
-    else
-        stop_by_answer
-    fi
+    run_sql_step 2026-12-28_unused_data_dropped.sql
 fi
 
 begin_step "Remove indexes no search uses"
@@ -87,6 +71,22 @@ if [ "$(sql_value "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' A
     record "already done"
 else
     run_sql_step 2026-12-28_unused_indexes_dropped.sql
+fi
+
+# ── 2026-12-29: columns written but never read ─────────────────────────────
+
+begin_step "Remove columns nothing reads"
+if ! column_exists calls voice_created_at; then
+    record "already done"
+else
+    run_sql_step 2026-12-29_unread_columns_dropped.sql
+fi
+
+begin_step "Remove the age limit on sending results"
+if ! column_exists client_config results_lookback_days; then
+    record "already done"
+else
+    run_sql_step 2026-12-29_results_lookback_dropped.sql
 fi
 
 # ── steps for a later rollout, to run after deploying, go here ───────────────

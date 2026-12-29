@@ -23,7 +23,7 @@ Usage: $SCRIPT_NAME --customer <name> --db <database> [options]
 
   --customer NAME      whose database this is; names the logs
   --db NAME            the Turing database to update
-  --yes                do not ask before applying (never covers deleting old data)
+  --yes                do not ask whether it is the right database
   --docker CONTAINER   the Postgres container: psql, pg_dump and the migrations all use it
   --python PATH        without --docker: Python with Turing's packages (default: .venv's)
   --backup-dir DIR     where the backup goes (default: db_rollout/backups)
@@ -32,9 +32,6 @@ Usage: $SCRIPT_NAME --customer <name> --db <database> [options]
   --no-backup          skip the backup (only when one was just taken)
   --lock-timeout T     give up a step that waits longer than T for a table lock (default: 10s)
 EOF
-    if [ "$SCRIPT_KIND" = post ]; then
-        echo "  --delete-old-data    delete the old data without asking"
-    fi
     if [ "$SCRIPT_KIND" = move ]; then
         cat <<EOF
   --from-db NAME       the old Turing's database, only read. Its connection: OLD_PGHOST, OLD_PGPORT,
@@ -52,7 +49,7 @@ EOF
 
 parse_args() {
     CUSTOMER="" DB="" YES=0 DOCKER="" PYTHON="" LOG_ROOT="$ROLLOUT_DIR/logs"
-    BACKUP_DIR="$ROLLOUT_DIR/backups" NO_BACKUP=0 LOCK_TIMEOUT="10s" DELETE_OLD_DATA=0
+    BACKUP_DIR="$ROLLOUT_DIR/backups" NO_BACKUP=0 LOCK_TIMEOUT="10s"
     SERVER_ENV="" FROM_DB="" FROM_DUMP="" KALAAM_URL=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -70,9 +67,6 @@ parse_args() {
                 shift 2 ;;
             --no-backup)         NO_BACKUP=1; shift ;;
             --yes)               YES=1; shift ;;
-            --delete-old-data)
-                [ "$SCRIPT_KIND" = post ] || { usage; die "--delete-old-data is for post_db_cleanup.sh"; }
-                DELETE_OLD_DATA=1; shift ;;
             -h|--help)           usage; exit 0 ;;
             *)                   usage; die "unknown option: $1" ;;
         esac
@@ -224,12 +218,6 @@ ask() {
     case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
-stop_by_answer() {
-    record "STOPPED (answered no)"
-    print_summary
-    exit 2
-}
-
 confirm_database() {
     local info
     info="$(sql_value "SELECT current_database()")" || die "cannot connect to database $DB"
@@ -296,7 +284,6 @@ client_keys_step() {
     done
     note "copying the server's keys and call settings to: $(sql_value "SELECT string_agg(c.slug, ', ' ORDER BY c.slug)
         FROM client_config s JOIN clients c ON c.id = s.client_id WHERE s.voice_engine_api_key_enc IS NULL")"
-    confirm "Copy them?" || stop_by_answer
     if [ -n "$DOCKER" ]; then
         for name in $SERVER_SETTINGS $SERVER_SETTINGS_SHELL_ONLY; do docker_env+=(-e "$name"); done
         docker run --rm -i --network "container:$DOCKER" -e DATABASE_URL "${docker_env[@]}" "$MIGRATE_IMAGE" python - \

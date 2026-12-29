@@ -18,7 +18,7 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
 from sqlalchemy import select
@@ -28,6 +28,7 @@ from app.config import get_settings
 from app.db.models import Client, ClientApiKey
 
 _KEY_PREFIX_CHARS = 11  # "tk_" + 8 chars — enough to narrow a lookup, not secret
+_LAST_USED_STEP = timedelta(hours=1)  # the console shows only the day
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,10 @@ async def resolve_api_key(session: AsyncSession, raw_key: str) -> TenantContext 
             name=client.name,
             status=client.status,
         )
-        api_key_row.last_used_at = datetime.now(timezone.utc)
-        await session.commit()
+        now, last_used_at = datetime.now(timezone.utc), api_key_row.last_used_at
+        if last_used_at is None or now - last_used_at >= _LAST_USED_STEP:
+            api_key_row.last_used_at = now
+            await session.commit()
         _cache_put(digest, tenant)
         return tenant
     return None

@@ -310,12 +310,12 @@ async def update_config(
 ) -> ClientConfigResponse:
     await _get_client_or_404(session, client_id)
 
+    config = await tenants.get_or_create_config(session, client_id)
     fields = body.model_dump(exclude_unset=True)
     if "analysis_llm_provider" in fields and "analysis_llm_api_key" not in fields:
-        current = await tenants.get_or_create_config(session, client_id)
         if (
-            fields["analysis_llm_provider"] != current.analysis_llm_provider
-            and current.analysis_llm_api_key_enc
+            fields["analysis_llm_provider"] != config.analysis_llm_provider
+            and config.analysis_llm_api_key_enc
         ):
             raise HTTPException(
                 status_code=422,
@@ -326,9 +326,8 @@ async def update_config(
                 },
             )
     if "call_start_hour" in fields or "call_end_hour" in fields:
-        current = await tenants.get_or_create_config(session, client_id)
-        start = fields.get("call_start_hour", current.call_start_hour)
-        if start >= fields.get("call_end_hour", current.call_end_hour):
+        start = fields.get("call_start_hour", config.call_start_hour)
+        if start >= fields.get("call_end_hour", config.call_end_hour):
             raise HTTPException(
                 status_code=422,
                 detail={
@@ -356,7 +355,7 @@ async def update_config(
     if "voice_engine_api_key_enc" in fields:
         fields["voice_account_id"] = None  # the next sync finds out whose key it is
 
-    config = await tenants.update_config(session, client_id, **fields)
+    await tenants.update_config(session, config, **fields)
     await session.commit()
     await client_settings.refresh()
     return _config_response(config)
@@ -380,7 +379,7 @@ async def admin_list_client_batches(
     """
     result = await session.execute(
         select(Batch)
-        .where(Batch.client_id == client_id)
+        .where(Batch.client_id == client_id, Batch.voice_batch_id.isnot(None))
         .order_by(Batch.created_at.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -511,7 +510,7 @@ async def get_agent_variables_admin(
 ) -> AgentVariables:
     """Admin-scoped variables endpoint — uses X-Admin-Key, not X-API-Key."""
     voice_engine = await voice_engines.for_agent(session, agent_id)
-    contract = await resolve_variables(voice_engine, agent_id, session=session)
+    contract = await resolve_variables(voice_engine, agent_id, {})
     return AgentVariables(agent_id=agent_id, **contract)
 
 
@@ -738,20 +737,6 @@ def _admin_call_analysis(analysis: CallAnalysis | None) -> CallAnalysisResult | 
     return CallAnalysisResult.from_model(analysis)
 
 
-async def _admin_from_number(session: AsyncSession, call: Call) -> str | None:
-    """Resolve a single call's from_number.
-
-    Only used by the single-call detail route, where one extra lookup is not an
-    N+1. List routes must eager-load ``Call.batch`` instead — and must, because
-    the detail route's loader does not populate the relationship, so touching
-    ``call.batch`` there would lazy-load and raise MissingGreenlet under async.
-    """
-    if call.from_number is not None or call.batch_id is None:
-        return call.from_number
-    batch = await session.get(Batch, call.batch_id)
-    return batch.from_number if batch else None
-
-
 @router.get("/clients/{client_id}/calls", response_model=CallListResponse)
 async def admin_list_client_calls(
     client_id: uuid.UUID,
@@ -775,7 +760,7 @@ async def admin_list_client_calls(
     session: AsyncSession = Depends(get_session),
 ) -> CallListResponse:
     await _get_client_or_404(session, client_id)
-    filters = [Call.client_id == client_id]
+    filters = [Call.client_id == client_id, Call.voice_call_id.isnot(None)]
     if agent_id:
         filters.append(Call.agent_id == agent_id)
     if batch_id:
@@ -855,33 +840,27 @@ async def admin_get_call(
             status_code=404,
             detail={"error": "not_found", "message": f"No call with id '{call_id}'."},
         )
-    analysis_row = (
-        await session.execute(
-            select(CallAnalysis).where(CallAnalysis.call_id == call.id)
-        )
-    ).scalar_one_or_none()
-
     refined_transcript, refined_status = describe_refinement(
-        call, await tenants.get_config(session, client_id)
+        call, await client_settings.get(client_id)
     )
-    batch = await session.get(Batch, call.batch_id) if call.batch_id else None
 
     return CallDetail(
         customer_id=client.slug,
-        center_id=batch.center_id if batch else None,
+        center_id=call.batch.center_id if call.batch else None,
         patient_id=call.patient_id,
         call_id=call.voice_call_id,
         agent_id=call.agent_id,
         batch_id=call.batch_id,
         contact_number=call.contact_number,
-        from_number=await _admin_from_number(session, call),
+        from_number=call.from_number
+        or (call.batch.from_number if call.batch else None),
         status=call.status,
         duration=call.duration,
         cost=call.cost,
         hangup_reason=call.hangup_reason,
         recording_url=call.recording_url,
         created_at=call.created_at.isoformat() if call.created_at else None,
-        analysis=_admin_call_analysis(analysis_row),
+        analysis=_admin_call_analysis(call.analysis),
         transcript=call.transcript,
         extracted_data=call.extracted_data,
         patient_ref=call.patient_ref,

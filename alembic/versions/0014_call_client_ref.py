@@ -25,7 +25,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("calls", sa.Column("client_ref", sa.String(length=128), nullable=True))
+    op.add_column(
+        "calls", sa.Column("client_ref", sa.String(length=128), nullable=True)
+    )
     op.create_index("ix_calls_client_ref", "calls", ["client_ref"])
 
 

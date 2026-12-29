@@ -33,7 +33,6 @@ else
         && [ "$(sql_value "SELECT count(*) FROM clients")" != 0 ]; then
         load_ai_model
     fi
-    confirm "Apply the migrations?" || stop_by_answer
     alembic_run upgrade head >> "$STEP_LOG" 2>&1 || fail_step
     [ "$(sql_value "SELECT version_num FROM alembic_version")" = "$head" ] || fail_step "the database is not at $head"
     record "APPLIED: $current -> $head"

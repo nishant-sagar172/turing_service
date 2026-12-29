@@ -36,11 +36,7 @@ from app.db.models import Call, ClientConfig
 from app.db.session import get_session_factory
 from app.schemas.analysis import RefinedTranscript, RefinedTranscriptStatus
 from app.services import client_settings
-from app.services.tenants import (
-    TRANSCRIPT_LANGUAGE_KEY,
-    get_config,
-    get_transcript_language,
-)
+from app.services.tenants import get_transcript_language
 from app.transcript_agent.agent import RefinementError, refine_turns
 from app.transcript_agent.config import (
     TranscriptAgentSettings,
@@ -143,9 +139,9 @@ async def _claim_attempt(
             or _is_cooling_down(stored)
         ):
             return None
-        config = await get_config(session, call.client_id)
+        config = await client_settings.get(call.client_id)
         language = get_transcript_language(config)
-        if config is None or language is None or not call.transcript:
+        if language is None or not call.transcript:
             return None
         turns = _spoken_turns(call.transcript)
         if not turns:
@@ -246,6 +242,13 @@ def schedule_refinement(call_id: uuid.UUID) -> None:
 
 async def recover_refined_transcripts(session: AsyncSession) -> int:
     """Schedule recent connected calls that are still waiting for refined lines."""
+    client_ids = [
+        client.config.client_id
+        for client in await client_settings.all_clients()
+        if get_transcript_language(client.config)
+    ]
+    if not client_ids:
+        return 0
     now = datetime.now(timezone.utc)
     failed_at = cast(
         Call.refined_transcript["failed_at"].astext, DateTime(timezone=True)
@@ -254,11 +257,8 @@ async def recover_refined_transcripts(session: AsyncSession) -> int:
         (
             await session.execute(
                 select(Call.id)
-                .join(ClientConfig, ClientConfig.client_id == Call.client_id)
                 .where(
-                    ClientConfig.settings[TRANSCRIPT_LANGUAGE_KEY].astext.in_(
-                        list(LANGUAGES)
-                    ),
+                    Call.client_id.in_(client_ids),
                     Call.status.in_(CONNECTED_STATUSES),
                     Call.transcript != "",
                     Call.created_at >= now - _CREATED_LOOKBACK,
@@ -288,7 +288,7 @@ def _is_recoverable(call: Call) -> bool:
 
 
 def describe_refinement(
-    call: Call, config: ClientConfig | None
+    call: Call, config: ClientConfig
 ) -> tuple[RefinedTranscript | None, RefinedTranscriptStatus]:
     """The refined transcript and its status, as reported by the call detail APIs."""
     stored = call.refined_transcript or {}

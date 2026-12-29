@@ -9,7 +9,11 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.call_status import normalize_batch_status
+from app.core.call_status import (
+    BATCH_ENDED_EARLY_STATUSES,
+    BATCH_ENDED_STATUSES,
+    normalize_batch_status,
+)
 from app.auth import TenantContext
 from app.config import Settings, get_settings
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
@@ -28,11 +32,13 @@ from app.schemas.batches import (
 from app.schemas.calls import ExecutionResponse, RetryConfig
 from app.schemas.ids import LINK_FIELDS
 from app.services import agent_sync, calling_hours, client_settings, phone_number_sync
-from app.services.batch_sync import sync_batch_executions
+from app.services.batch_sync import refresh_batch_status, sync_batch_executions
 from app.services.call_sync import notify_batch_status
 from app.services.store import (
+    close_undialled_calls,
     get_batch_by_voice_id,
     record_batch,
+    undialled_closed_as,
 )
 from app.services.variables import check, resolve_variables
 
@@ -71,19 +77,6 @@ async def _get_batch_or_404(
     return batch
 
 
-async def _require_agent_enabled(
-    session: AsyncSession, tenant: TenantContext, agent_id: str
-) -> None:
-    if not await agent_sync.is_agent_enabled(session, tenant.client_id, agent_id):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "agent_not_enabled",
-                "message": f"Agent '{agent_id}' is not enabled for this client.",
-            },
-        )
-
-
 @router.post("", response_model=CreateBatchResponse, status_code=201)
 async def create_batch(
     body: CreateBatchRequest,
@@ -94,7 +87,9 @@ async def create_batch(
     settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_session),
 ) -> CreateBatchResponse:
-    await _require_agent_enabled(session, tenant, body.agent_id)
+    overrides = await agent_sync.variables_if_enabled(
+        session, tenant.client_id, body.agent_id
+    )
 
     config = await client_settings.get(tenant.client_id)
     await phone_number_sync.refuse_unassigned_numbers(
@@ -103,12 +98,7 @@ async def create_batch(
     warnings: list[str] = []
     do_validate = config.validate_agent_variables if validate is None else validate
     if do_validate:
-        contract = await resolve_variables(
-            voice_engine,
-            body.agent_id,
-            session=session,
-            client_id=tenant.client_id,
-        )
+        contract = await resolve_variables(voice_engine, body.agent_id, overrides)
         row_errors: list[dict[str, object]] = []
         extra_seen: set[str] = set()
         for index, recipient in enumerate(body.recipients):
@@ -136,31 +126,43 @@ async def create_batch(
         ]
 
     from_numbers = _resolve_from_numbers(config, body.from_phone_numbers)
-    csv_bytes = recipients_to_csv(body.recipients)
+    # Its result finds the saved call by this.
+    recipients = [
+        {**recipient, "client_ref": recipient.get("client_ref") or str(uuid.uuid4())}
+        for recipient in body.recipients
+    ]
+    csv_bytes = recipients_to_csv(recipients)
     retry_field = _encode_retry_config(body.retry_config)
     webhook_url = body.webhook_url or _default_webhook_url(settings)
 
-    result = await voice_engine.create_batch(
-        agent_id=body.agent_id,
-        csv_bytes=csv_bytes,
-        from_phone_numbers=from_numbers,
-        retry_config=retry_field,
-        webhook_url=webhook_url,
-    )
-    response = CreateBatchResponse.model_validate(result)
-    response.warnings = warnings
-
-    await record_batch(
+    batch = await record_batch(
         session,
         client_id=tenant.client_id,
         center_id=center_id,
         agent_id=body.agent_id,
         from_number=from_numbers[0] if from_numbers else None,
-        total_count=len(body.recipients),
-        voice_batch_id=response.batch_id,
-        status=normalize_batch_status(response.state),
+        recipients=recipients,
+        calls_per_statement=settings.calls_per_statement,
         workflow_code=body.workflow_code,
     )
+    await session.commit()
+    try:
+        result = await voice_engine.create_batch(
+            agent_id=body.agent_id,
+            csv_bytes=csv_bytes,
+            from_phone_numbers=from_numbers,
+            retry_config=retry_field,
+            webhook_url=webhook_url,
+        )
+        response = CreateBatchResponse.model_validate(result)
+    except Exception:
+        batch.status = "failed"
+        await close_undialled_calls(session, batch, "cancelled")
+        await session.commit()
+        raise
+    response.warnings = warnings
+    batch.voice_batch_id = response.batch_id
+    batch.status = normalize_batch_status(response.state) or "created"
     return response
 
 
@@ -173,6 +175,14 @@ async def schedule_batch(
     session: AsyncSession = Depends(get_session),
 ) -> ScheduleBatchResponse:
     batch = await _get_batch_or_404(session, tenant, batch_id)
+    if batch.status in BATCH_ENDED_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "batch_ended",
+                "message": f"The campaign is already {batch.status}; create a new one.",
+            },
+        )
 
     await calling_hours.ensure(session, voice_engine, batch.agent_id)
     result = await voice_engine.schedule_batch(batch_id, body.to_voice_engine_payload())
@@ -192,19 +202,12 @@ async def get_batch(
 ) -> BatchSummary:
     batch = await _get_batch_or_404(session, tenant, batch_id)
 
-    if batch.status not in {"completed", "stopped", "failed", "deleted"}:
+    if batch.status not in BATCH_ENDED_STATUSES:
         try:
-            live = await voice_engine.get_batch(batch_id)
-            if isinstance(live, dict):
-                live_status = normalize_batch_status(live.get("status"))
-                if live_status:
-                    batch.status = live_status
-                if live.get("valid_contacts") is not None:
-                    batch.valid_count = live["valid_contacts"]
-                if live.get("scheduled_at"):
-                    batch.scheduled_at = str(live["scheduled_at"])
+            await refresh_batch_status(voice_engine, batch)
         except VoiceEngineError:
             pass  # serve our record if the engine is unreachable
+    config = await client_settings.get(tenant.client_id)
 
     return BatchSummary.model_validate(
         {
@@ -218,6 +221,9 @@ async def get_batch(
             "total_contacts": batch.total_count,
             "created_at": batch.created_at.isoformat() if batch.created_at else None,
             "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
+            "calls_closed_as": await undialled_closed_as(
+                session, batch, config.no_response_hours
+            ),
         }
     )
 
@@ -254,6 +260,8 @@ async def stop_batch(
     response = BatchActionResponse.model_validate(result)
     batch.status = normalize_batch_status(response.state) or "stopped"
     batch.notified_at = None
+    if batch.status in BATCH_ENDED_EARLY_STATUSES:
+        await close_undialled_calls(session, batch, "cancelled")
     # The notification reads the batch from its own session.
     await session.commit()
     background_tasks.add_task(notify_batch_status, batch.id)
@@ -263,6 +271,7 @@ async def stop_batch(
 @router.delete("/{batch_id}", response_model=BatchActionResponse)
 async def delete_batch(
     batch_id: str,
+    background_tasks: BackgroundTasks,
     tenant: TenantContext = Depends(get_current_tenant),
     voice_engine: VoiceEngineClient = Depends(get_voice_engine),
     session: AsyncSession = Depends(get_session),
@@ -272,4 +281,9 @@ async def delete_batch(
     result = await voice_engine.delete_batch(batch_id)
     response = BatchActionResponse.model_validate(result)
     batch.status = "deleted"
+    batch.notified_at = None
+    await close_undialled_calls(session, batch, "cancelled")
+    # The notification reads the batch from its own session.
+    await session.commit()
+    background_tasks.add_task(notify_batch_status, batch.id)
     return response

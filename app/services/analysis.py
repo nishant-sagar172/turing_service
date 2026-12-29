@@ -44,7 +44,7 @@ def _is_provider_down(exc: Exception) -> bool:
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Batch, Call, CallAnalysis, ClientConfig
+from app.db.models import Call, CallAnalysis, ClientConfig
 from app.services import client_settings
 from app.services.analysis_prompt import (
     NOT_INTERESTED_REASONS,
@@ -338,21 +338,6 @@ def workflow_code_for(
     return DEFAULT_WORKFLOW_CODE
 
 
-async def _resolve_workflow_code(
-    session: AsyncSession,
-    call: Call,
-    client_config: ClientConfig,
-) -> str:
-    batch_workflow_code = None
-    if call.workflow_code not in WORKFLOWS and call.batch_id is not None:
-        batch_workflow_code = (
-            await session.execute(
-                select(Batch.workflow_code).where(Batch.id == call.batch_id)
-            )
-        ).scalar_one_or_none()
-    return workflow_code_for(call, batch_workflow_code, client_config)
-
-
 async def classify_transcript(
     call: Call,
     workflow_code: str,
@@ -503,8 +488,6 @@ async def save_analysis(
     analysis = existing or CallAnalysis(
         call_id=call.id,
         client_id=call.client_id,
-        agent_id=call.agent_id,
-        batch_id=call.batch_id,
     )
     for name, value in fields.items():
         setattr(analysis, name, value)
@@ -528,7 +511,9 @@ async def analyze_call(
     client_config: ClientConfig,
 ) -> CallAnalysis | None:
     """Classify a call on request and save the result; None if it failed."""
-    workflow_code = await _resolve_workflow_code(session, call, client_config)
+    workflow_code = workflow_code_for(
+        call, call.batch.workflow_code if call.batch else None, client_config
+    )
     try:
         fields = await classify_transcript(call, workflow_code, client_config)
     except AnalysisUnavailable:

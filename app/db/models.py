@@ -176,12 +176,13 @@ class ClientConfig(TimestampMixin, Base):
     webhook_max_failures: Mapped[int] = mapped_column(
         Integer, server_default="3", nullable=False
     )
-    # Unsent results retried in one pass, and how old a call may be to be retried.
+    # Unsent results retried in one pass.
     results_per_pass: Mapped[int] = mapped_column(
         Integer, server_default="200", nullable=False
     )
-    results_lookback_days: Mapped[int] = mapped_column(
-        Integer, server_default="7", nullable=False
+    # Hours without a result after which a call or campaign is closed as failed.
+    no_response_hours: Mapped[int] = mapped_column(
+        Integer, server_default="72", nullable=False
     )
 
     client: Mapped[Client] = relationship(back_populates="config")
@@ -350,6 +351,8 @@ class Call(TimestampMixin, Base):
     """One outbound call (a voice-engine execution) — single sends and batch members."""
 
     __tablename__ = "calls"
+    # An update returns updated_at, which async sessions could not load later.
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -384,10 +387,8 @@ class Call(TimestampMixin, Base):
     duration: Mapped[float | None] = mapped_column(Float)
     hangup_reason: Mapped[str | None] = mapped_column(String(128))
     retry_count: Mapped[int | None] = mapped_column(Integer)
-    # The voice engine's own execution time; created_at is when turing saved the row.
-    voice_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the voice engine reported it finished. Dates said in the call count from
-    # it: retries move updated_at, and voice_created_at is when the call was queued.
+    # it: retries move updated_at, and created_at is when turing saved the row.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set once the terminal outcome has been delivered to the client (or there
     # was nothing to deliver). NULL means "still owes a client notification":
@@ -411,7 +412,7 @@ class Call(TimestampMixin, Base):
     )
 
 
-class CallAnalysis(TimestampMixin, Base):
+class CallAnalysis(Base):
     """LLM-generated outcome classification for a completed call."""
 
     __tablename__ = "call_analysis"
@@ -430,10 +431,6 @@ class CallAnalysis(TimestampMixin, Base):
         ForeignKey("clients.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
-    )
-    agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    batch_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("batches.id", ondelete="SET NULL"), index=True
     )
     call_outcome: Mapped[str | None] = mapped_column(String(64), index=True)
     disposition_status: Mapped[str | None] = mapped_column(String(64), index=True)

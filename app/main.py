@@ -40,6 +40,7 @@ from app.routers import (
 )
 from app.services import client_settings
 from app.services.agent_sync import sync_catalog
+from app.services.batch_follow_up import follow_up_open_batches
 from app.services.call_sync import (
     recover_unnotified_batches,
     recover_unnotified_calls,
@@ -81,6 +82,9 @@ async def _single_call_sync_loop(app: FastAPI, interval_minutes: float) -> None:
                 finished = await sync_open_single_calls(
                     session, app.state.voice_engines, settings
                 )
+            open_batches = await follow_up_open_batches(
+                app.state.voice_engines, settings
+            )
             # Separate session: durable backstop for terminal calls (single AND
             # batch) whose completion was lost to a restart or a failed delivery.
             async with get_session_factory()() as session:
@@ -90,9 +94,10 @@ async def _single_call_sync_loop(app: FastAPI, interval_minutes: float) -> None:
             async with get_session_factory()() as session:
                 transcripts_scheduled = await recover_refined_transcripts(session)
             logger.info(
-                "Single call sync: %d finished, %d recovered, %d batches recovered, "
-                "%d transcripts scheduled",
+                "Single call sync: %d finished, %d open batches followed up, "
+                "%d recovered, %d batches recovered, %d transcripts scheduled",
                 finished,
+                open_batches,
                 recovered,
                 batches_recovered,
                 transcripts_scheduled,

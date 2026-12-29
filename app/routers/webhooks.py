@@ -6,13 +6,20 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.call_status import BATCH_TERMINAL_STATUSES, normalize_batch_status
+from app.core.call_status import (
+    BATCH_ENDED_EARLY_STATUSES,
+    BATCH_TERMINAL_STATUSES,
+    normalize_batch_status,
+)
 from app.config import Settings, get_settings
 from app.db.session import get_session
 from app.dependencies import get_voice_engines
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import complete_call, notify_batch_status, sync_execution
-from app.services.store import get_batch_by_voice_id_global
+from app.services.store import (
+    close_undialled_calls,
+    get_batch_by_voice_id_global,
+)
 
 logger = logging.getLogger("turing.webhooks")
 
@@ -72,6 +79,8 @@ async def _handle_batch_webhook(
             session, voice_engine, batch, background_tasks, settings
         )
         synced = len(items)
+        if status in BATCH_ENDED_EARLY_STATUSES:
+            await close_undialled_calls(session, batch, "cancelled")
 
     await session.commit()
     logger.info(

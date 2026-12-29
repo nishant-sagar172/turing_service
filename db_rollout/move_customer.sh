@@ -55,7 +55,7 @@ if table_exists clients; then
 elif [ "$(sql_value "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")" = 0 ]; then
     note "empty: making this version's tables"
     run_on "$NEW_DB" pre_db_cleanup.sh || fail_step
-    run_on "$NEW_DB" post_db_cleanup.sh --delete-old-data || fail_step
+    run_on "$NEW_DB" post_db_cleanup.sh || fail_step
     record "APPLIED: this version's tables made"
 else
     fail_step "$NEW_DB is not a Turing database"
@@ -63,7 +63,6 @@ fi
 
 # ── 2. a copy of the old database ────────────────────────────────────────────
 begin_step "A copy of the old database"
-confirm "Copy the old database to $COPY_DB on this server? The old one is only read" || stop_by_answer
 trap 'drop_copy; flush_output' EXIT
 DB=postgres sql_value "CREATE DATABASE \"$COPY_DB\" TEMPLATE template0" >> "$STEP_LOG" 2>&1 || fail_step
 restore() { pg_run pg_restore -U "$PGUSER" -d "$COPY_DB" --no-owner --no-privileges --no-comments --exit-on-error; }
@@ -94,7 +93,7 @@ TRUNCATE request_logs;
 UPDATE clients SET status = 'active' WHERE id = :'id';
 SQL
 run_on "$COPY_DB" pre_db_cleanup.sh || fail_step
-run_on "$COPY_DB" post_db_cleanup.sh --delete-old-data || fail_step
+run_on "$COPY_DB" post_db_cleanup.sh || fail_step
 [ "$(on_copy sql_value "SELECT version_num FROM alembic_version")" = "$(sql_value "SELECT version_num FROM alembic_version")" ] \
     || fail_step "$NEW_DB is at another version: run pre_db_cleanup.sh and post_db_cleanup.sh on it first"
 if [ -n "$KALAAM_URL" ]; then

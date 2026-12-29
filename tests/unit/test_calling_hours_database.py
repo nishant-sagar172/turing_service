@@ -129,14 +129,13 @@ async def test_the_sync_sets_the_others_when_one_agent_fails(
     session: AsyncSession,
 ) -> None:
     bad, good = await _agent(session), await _agent(session)
-    for agent_id in (bad, good):
-        await _client(session, agent_id)
     engines = {bad: _Engine(refuses=True), good: _Engine()}
+    by_client = {await _client(session, agent): engines[agent] for agent in engines}
 
-    async def for_agent(_session: AsyncSession, agent_id: str) -> _Engine:
-        return engines[agent_id]
+    async def for_client(client_id: uuid.UUID) -> _Engine:
+        return by_client[client_id]
 
-    voice_engines: Any = types.SimpleNamespace(for_agent=for_agent)
+    voice_engines: Any = types.SimpleNamespace(for_client=for_client)
     await calling_hours.ensure_all(session, voice_engines)
     assert engines[good].done == [(good, 9, 20)]
     rows = {a.voice_agent_id: a for a in await session.scalars(select(AgentCatalog))}
