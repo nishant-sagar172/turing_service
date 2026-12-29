@@ -68,8 +68,6 @@ services:
       ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env.prod}
       # Encrypts each client's own keys, which are in the database
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env.prod}
-      # Refined transcripts, for clients with a transcript language
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       # Voice engine
       VOICE_ENGINE_BASE_URL: ${VOICE_ENGINE_BASE_URL:-https://api.bolna.ai}
       # Webhooks

@@ -1,14 +1,17 @@
-"""Keeping each centre's task types and outcomes as its Kalaam sends them."""
+"""Saving what each centre has in Kalaam's Setup, as its Kalaam sends it. Read it from
+memory: client_settings.center_setup."""
 
 from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ClientSetupLists
 from app.schemas.setup_lists import SetupListsUpdate
+from app.services import client_settings
 
 
 async def save_setup_lists(
@@ -18,21 +21,19 @@ async def save_setup_lists(
     lists: SetupListsUpdate,
 ) -> bool:
     """Replace the centre's lists in one statement; False if newer ones are here."""
-    values = {
-        "task_types": [t.model_dump() for t in lists.task_types],
-        "outcome_groups": [g.model_dump() for g in lists.outcome_groups],
-        "read_at": lists.read_at,
-    }
+    values = lists.model_dump()
     statement = (
         insert(ClientSetupLists)
         .values(client_id=client_id, center_id=center_id, **values)
         .on_conflict_do_update(
             index_elements=["client_id", "center_id"],
-            set_=values,
+            set_={**values, "updated_at": func.now()},
             where=ClientSetupLists.read_at < lists.read_at,
         )
         .returning(ClientSetupLists.client_id)
     )
     saved = (await session.execute(statement)).scalar_one_or_none() is not None
     await session.commit()
+    if saved:
+        await client_settings.refresh()
     return saved

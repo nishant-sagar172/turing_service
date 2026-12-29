@@ -1,4 +1,4 @@
-# Shared by pre_db_cleanup.sh and post_db_cleanup.sh. Not run on its own.
+# Shared by the scripts in db_rollout/. Not run on its own.
 # shellcheck shell=bash
 
 set -euo pipefail
@@ -28,11 +28,20 @@ Usage: $SCRIPT_NAME --customer <name> --db <database> [options]
   --python PATH        without --docker: Python with Turing's packages (default: .venv's)
   --backup-dir DIR     where the backup goes (default: db_rollout/backups)
   --log-dir DIR        where the logs go (default: db_rollout/logs)
+  --server-env FILE    the env file with the old server's keys and call settings (default: .env.prod here)
   --no-backup          skip the backup (only when one was just taken)
   --lock-timeout T     give up a step that waits longer than T for a table lock (default: 10s)
 EOF
     if [ "$SCRIPT_KIND" = post ]; then
         echo "  --delete-old-data    delete the old data without asking"
+    fi
+    if [ "$SCRIPT_KIND" = move ]; then
+        cat <<EOF
+  --from-db NAME       the old Turing's database, only read. Its connection: OLD_PGHOST, OLD_PGPORT,
+                       OLD_PGUSER, OLD_PGPASSWORD (default: the same as the new one's)
+  --from-dump FILE     instead of --from-db: a dump of it (pg_dump -Fc)
+  --kalaam-url URL     the customer's new Kalaam, for its call results (default: the address it has now)
+EOF
     fi
     cat <<EOF
 
@@ -44,6 +53,7 @@ EOF
 parse_args() {
     CUSTOMER="" DB="" YES=0 DOCKER="" PYTHON="" LOG_ROOT="$ROLLOUT_DIR/logs"
     BACKUP_DIR="$ROLLOUT_DIR/backups" NO_BACKUP=0 LOCK_TIMEOUT="10s" DELETE_OLD_DATA=0
+    SERVER_ENV="" FROM_DB="" FROM_DUMP="" KALAAM_URL=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --customer)          CUSTOMER="${2:-}"; shift 2 ;;
@@ -53,6 +63,11 @@ parse_args() {
             --backup-dir)        BACKUP_DIR="${2:-}"; shift 2 ;;
             --log-dir)           LOG_ROOT="${2:-}"; shift 2 ;;
             --lock-timeout)      LOCK_TIMEOUT="${2:-}"; shift 2 ;;
+            --server-env)        SERVER_ENV="${2:-}"; shift 2 ;;
+            --from-db|--from-dump|--kalaam-url)
+                [ "$SCRIPT_KIND" = move ] || { usage; die "$1 is for move_customer.sh"; }
+                case "$1" in --from-db) FROM_DB="${2:-}" ;; --from-dump) FROM_DUMP="${2:-}" ;; *) KALAAM_URL="${2:-}" ;; esac
+                shift 2 ;;
             --no-backup)         NO_BACKUP=1; shift ;;
             --yes)               YES=1; shift ;;
             --delete-old-data)
@@ -65,7 +80,26 @@ parse_args() {
     [ -n "$CUSTOMER" ] || { usage; die "--customer is required"; }
     [ -n "$DB" ] || { usage; die "--db is required"; }
     case "$CUSTOMER$DB" in *[!A-Za-z0-9_-]*) die "--customer and --db: letters, digits, - and _ only" ;; esac
+    [ -z "$SERVER_ENV" ] || [ -f "$SERVER_ENV" ] || die "no such file: $SERVER_ENV"
     case "$DB" in postgres|template0|template1) die "$DB is the server's own database, not Turing's" ;; esac
+}
+
+# The one client that is the customer: its ID is the customer's, or, failing that, its ID or name is, or starts with it
+# ("Batra Hospital" for batra). Active ones first. Sets CLIENT_ID, CLIENT_SLUG and CLIENT_NAME; returns 1 if there is not one.
+find_client() {   # customer ID
+    local plain="lower(regexp_replace(%s, '[^A-Za-z0-9]', '', 'g'))" slug_is name_is wanted status match found
+    # shellcheck disable=SC2059
+    slug_is="$(printf "$plain" slug)" name_is="$(printf "$plain" name)" wanted="$(printf "$plain" "'$1'")"
+    for status in "status = 'active'" true; do
+        for match in "slug = '$1'" "$wanted IN ($slug_is, $name_is)" "starts_with($slug_is, $wanted) OR starts_with($name_is, $wanted)"; do
+            found="$(sql_value "SELECT id || '|' || slug || '|' || name FROM clients WHERE $status AND ($match)")"
+            [ -n "$found" ] || continue
+            [ "$(printf '%s\n' "$found" | wc -l)" = 1 ] || return 1
+            IFS='|' read -r CLIENT_ID CLIENT_SLUG CLIENT_NAME <<< "$found"
+            return 0
+        done
+    done
+    return 1
 }
 
 urlencode() {
@@ -231,7 +265,7 @@ env_file_value() {   # file, name: its value without quotes or a comment
 # The AI for clients without their own: LLM_PROVIDER and LLM_MODEL of this shell or of .env.prod.
 # Without an LLM_MODEL, each client gets the default model of its own provider.
 load_ai_model() {
-    local file="$REPO_DIR/.env.prod"
+    local file="${SERVER_ENV:-$REPO_DIR/.env.prod}"
     if [ -z "${LLM_PROVIDER:-}${LLM_MODEL:-}" ] && [ -f "$file" ]; then
         LLM_PROVIDER="$(env_file_value "$file" LLM_PROVIDER)" LLM_MODEL="$(env_file_value "$file" LLM_MODEL)"
     fi
@@ -244,7 +278,7 @@ load_ai_model() {
 # The server's own settings that become each client's: from this shell, or from .env.prod.
 # docker-compose.prod.yml never passed the last three to the server, so .env.prod does not count for them.
 SERVER_SETTINGS="ENCRYPTION_KEY VOICE_ENGINE_API_KEY VOICE_ENGINE_TIMEOUT_SECONDS VOICE_DEFAULT_FROM_NUMBER
-    OPENAI_API_KEY ANTHROPIC_API_KEY"
+    OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY"
 SERVER_SETTINGS_SHELL_ONLY="VOICE_ENGINE_MAX_ATTEMPTS VOICE_ENGINE_RETRY_DELAY_SECONDS VALIDATE_AGENT_VARIABLES"
 
 # Both scripts run it: the version before can add a client between them.
@@ -255,7 +289,7 @@ client_keys_step() {
         record "already done"
         return
     fi
-    local file="$REPO_DIR/.env.prod" name docker_env=()
+    local file="${SERVER_ENV:-$REPO_DIR/.env.prod}" name docker_env=()
     for name in $SERVER_SETTINGS; do
         if [ -z "${!name:-}" ] && [ -f "$file" ]; then printf -v "$name" '%s' "$(env_file_value "$file" "$name")"; fi
         export "${name?}"

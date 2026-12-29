@@ -63,10 +63,10 @@ class _Model:
 def model(monkeypatch: pytest.MonkeyPatch) -> _Model:
     fake = _Model()
     settings = TranscriptAgentSettings(
-        google_api_key="test-key",
         transcript_agent_model="google_genai:test",
         transcript_agent_timeout_seconds=30,
     )
+    monkeypatch.setattr(service.client_settings, "decrypt", lambda stored, _key: stored)
     monkeypatch.setattr(agent, "_chat_model", lambda *_args, **_kwargs: fake)
     monkeypatch.setattr(service, "get_transcript_agent_settings", lambda: settings)
     return fake
@@ -94,6 +94,7 @@ class _Tenant:
     async def set_language(self, language: str | None) -> None:
         async with self.sessions() as session:
             await tenants.set_transcript_language(session, self.client_id, language)
+            await tenants.update_config(session, self.client_id, google_api_key_enc="k")
             await session.commit()
 
     async def call(self, call_id: uuid.UUID) -> Call:
@@ -359,7 +360,7 @@ async def test_detail_of_a_call_completed_by_the_same_request(
     app.include_router(calls_router.router)
     app.dependency_overrides[get_session] = session_dependency
     app.dependency_overrides[get_current_tenant] = lambda: types.SimpleNamespace(
-        client_id=tenant.client_id
+        client_id=tenant.client_id, slug="c"
     )
     app.dependency_overrides[calls_router.get_voice_engine] = _VoiceEngine
     app.dependency_overrides[calls_router.get_settings] = lambda: None
@@ -367,7 +368,9 @@ async def test_detail_of_a_call_completed_by_the_same_request(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        response = await client.get(f"/calls/{execution_id}")
+        response = await client.get(
+            f"/calls/{execution_id}", headers={"X-Patient-Id": "none"}
+        )
 
     assert response.status_code == 200
     body = response.json()

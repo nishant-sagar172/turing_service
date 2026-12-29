@@ -19,11 +19,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from sqlalchemy import func, null, or_, select
+from sqlalchemy import case, func, null, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, joinedload
 
+from app.core.call_status import TERMINAL_STATUSES
 from app.db.models import Batch, Call
 from app.schemas.ids import PATIENT_ID_FIELD, parse_id
 
@@ -134,8 +135,10 @@ def _call_fields_from_execution(payload: dict[str, Any]) -> dict[str, Any]:
     )
     retry_count = batch_run_d.get("retry_count") if batch_run_d is not None else None
     cost = _coerce_cost(payload)
+    status = payload.get("status") or "pending"
+    ended = status in TERMINAL_STATUSES
     return {
-        "status": payload.get("status") or "pending",
+        "status": status,
         "transcript": payload.get("transcript"),
         "recording_url": tel.get("recording_url"),
         "extracted_data": payload.get("extracted_data"),
@@ -144,6 +147,7 @@ def _call_fields_from_execution(payload: dict[str, Any]) -> dict[str, Any]:
         "hangup_reason": tel.get("hangup_reason") or tel.get("hangup_by"),
         "retry_count": retry_count,
         "voice_created_at": _coerce_timestamp(payload.get("created_at")),
+        "ended_at": _coerce_timestamp(payload.get("updated_at")) if ended else None,
     }
 
 
@@ -329,7 +333,10 @@ async def upsert_call_from_execution(
             )
             return None
 
-    for field, value in _call_fields_from_execution(payload).items():
+    fields = _call_fields_from_execution(payload)
+    if call.ended_at is not None and call.status == fields["status"]:
+        del fields["ended_at"]  # the engine can touch a finished call later
+    for field, value in fields.items():
         if value is not None:
             setattr(call, field, value)
     if call.contact_number is None:
@@ -379,6 +386,14 @@ async def upsert_batch_calls(
         saved, incoming = getattr(Call, name), insert.excluded[name]
         pair = (saved, incoming) if name in first_wins else (incoming, saved)
         new_values[name] = func.coalesce(*pair)
+    # The engine can touch a finished call later; only a new status is a new end.
+    new_values["ended_at"] = case(
+        (
+            Call.status == insert.excluded.status,
+            func.coalesce(Call.ended_at, insert.excluded.ended_at),
+        ),
+        else_=new_values["ended_at"],
+    )
     await session.execute(
         insert.on_conflict_do_update(
             constraint="uq_call_client_voice_id",

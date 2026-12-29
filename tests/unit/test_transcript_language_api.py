@@ -25,6 +25,9 @@ CODES = ["kn", "hi", "ta", "te", "ml", "mr", "bn", "gu", "pa", "or"]
 
 
 class _Session:
+    async def refresh(self, _row: Any, **_kwargs: Any) -> None:
+        return None
+
     async def flush(self) -> None:
         return None
 
@@ -127,7 +130,7 @@ async def _client_detail(call: Call, monkeypatch: pytest.MonkeyPatch) -> Any:
     return await calls_router.get_call(
         "exec-1",
         BackgroundTasks(),
-        tenant=types.SimpleNamespace(client_id=call.client_id),
+        tenant=types.SimpleNamespace(client_id=call.client_id, slug="c"),
         voice_engine=None,
         settings=None,
         session=_Session(),
@@ -139,7 +142,11 @@ async def _admin_detail(call: Call, monkeypatch: pytest.MonkeyPatch) -> Any:
         return call
 
     monkeypatch.setattr(admin_router, "get_call_by_voice_id", find)
-    monkeypatch.setattr(admin_router.tenants, "get_client", find)
+
+    async def owner(*_args: Any) -> Any:
+        return types.SimpleNamespace(slug="c")
+
+    monkeypatch.setattr(admin_router.tenants, "get_client", owner)
     return await admin_router.admin_get_call(call.client_id, "exec-1", _Session())
 
 

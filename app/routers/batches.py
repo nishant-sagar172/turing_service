@@ -27,7 +27,7 @@ from app.schemas.batches import (
 )
 from app.schemas.calls import ExecutionResponse, RetryConfig
 from app.schemas.ids import LINK_FIELDS
-from app.services import agent_sync, client_settings
+from app.services import agent_sync, calling_hours, client_settings, phone_number_sync
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import notify_batch_status
 from app.services.store import (
@@ -97,6 +97,9 @@ async def create_batch(
     await _require_agent_enabled(session, tenant, body.agent_id)
 
     config = await client_settings.get(tenant.client_id)
+    await phone_number_sync.refuse_unassigned_numbers(
+        session, config, body.from_phone_numbers or []
+    )
     warnings: list[str] = []
     do_validate = config.validate_agent_variables if validate is None else validate
     if do_validate:
@@ -171,6 +174,7 @@ async def schedule_batch(
 ) -> ScheduleBatchResponse:
     batch = await _get_batch_or_404(session, tenant, batch_id)
 
+    await calling_hours.ensure(session, voice_engine, batch.agent_id)
     result = await voice_engine.schedule_batch(batch_id, body.to_voice_engine_payload())
     response = ScheduleBatchResponse.model_validate(result)
 

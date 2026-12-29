@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -35,6 +35,7 @@ from app.core.call_status import CONNECTED_STATUSES
 from app.db.models import Call, ClientConfig
 from app.db.session import get_session_factory
 from app.schemas.analysis import RefinedTranscript, RefinedTranscriptStatus
+from app.services import client_settings
 from app.services.tenants import (
     TRANSCRIPT_LANGUAGE_KEY,
     get_config,
@@ -68,6 +69,7 @@ class _Claim:
     turns: list[Turn]
     language: str
     attempts: int
+    api_key: str = field(repr=False)
 
 
 def _attempts_column() -> ColumnElement[int]:
@@ -141,8 +143,9 @@ async def _claim_attempt(
             or _is_cooling_down(stored)
         ):
             return None
-        language = get_transcript_language(await get_config(session, call.client_id))
-        if language is None or not call.transcript:
+        config = await get_config(session, call.client_id)
+        language = get_transcript_language(config)
+        if config is None or language is None or not call.transcript:
             return None
         turns = _spoken_turns(call.transcript)
         if not turns:
@@ -151,13 +154,12 @@ async def _claim_attempt(
             )
             await session.commit()
             return None
-        if not settings.google_api_key:
-            logger.warning(
-                "GOOGLE_API_KEY is not set; transcript of call %s not refined", call_id
-            )
-            return None
-
-        claim = _Claim(turns=turns, language=language, attempts=attempts + 1)
+        claim = _Claim(
+            turns=turns,
+            language=language,
+            api_key=client_settings.required_secret(config, "google_api_key"),
+            attempts=attempts + 1,
+        )
         claimed = (
             await session.execute(
                 _update_refinement(
@@ -187,7 +189,7 @@ async def _refine(call_id: uuid.UUID) -> None:
     if claim is None:
         return
     try:
-        lines = await refine_turns(claim.turns, claim.language, settings)
+        lines = await refine_turns(claim.turns, claim.language, claim.api_key, settings)
     except Exception as exc:
         # A bad answer can be asked again at once; an outage needs the cool-down.
         is_bad_answer = isinstance(exc, RefinementError)
@@ -226,6 +228,8 @@ async def refine_call(call_id: uuid.UUID) -> None:
                     logger.warning(
                         "Transcript refinement failed for call %s: %s", call_id, exc
                     )
+    except client_settings.SettingMissingError as exc:
+        logger.warning("Transcript of call %s not refined: %s", call_id, exc)
     except Exception as exc:
         # The message may quote the transcript, so only the type is logged.
         logger.warning(

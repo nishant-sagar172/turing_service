@@ -105,7 +105,10 @@ def _reads_as_english(text: str) -> bool:
 
 
 async def refine_turns(
-    turns: list[Turn], language: str, settings: TranscriptAgentSettings
+    turns: list[Turn],
+    language: str,
+    api_key: str,
+    settings: TranscriptAgentSettings,
 ) -> list[RefinedLine]:
     """Return one line per turn. Turns without text are not sent to the model."""
     spoken = {
@@ -117,7 +120,7 @@ async def refine_turns(
     ]
     model = _chat_model(
         settings.transcript_agent_model,
-        settings.google_api_key,
+        api_key,
         settings.transcript_agent_timeout_seconds,
         settings.transcript_agent_thinking_level,
     )

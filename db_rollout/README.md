@@ -7,6 +7,8 @@ and skips what is already done, so both are safe to run again. Run them on a cop
 |---|---|
 | `pre_db_cleanup.sh` | Before deploying: backup, the Alembic migrations (on an empty database they create everything), then each client's own settings |
 | `post_db_cleanup.sh` | After deploying: fills in what the new version needs from old data, takes a backup, then deletes what is no longer used |
+| `move_customer.sh` | Brings one customer from the old Turing's database into the new one. Runs the two scripts above itself |
+| `lib/one_customer_rows.sql` | Which rows are the customer's; the same file as the WhatsApp service's |
 | `lib/server_settings_to_clients.py` | Copies the server's keys and call settings to each client; both scripts run it |
 | `sql/` | The SQL the post script runs |
 | `lib/common.sh` | Shared by both scripts |
@@ -31,9 +33,42 @@ old Turing sends to an updated Kalaam are refused; Kalaam reads those calls itse
   or from the shell when set there.
 - The database password in `PGPASSWORD`, or type it when asked. `PGUSER` if it is not `turing`.
 
-## Existing customer
+## A customer moves to the new server
 
-### 1. Rehearse on a copy
+The new Turing has its own server and database. Customers move one at a time; the others stay on the old Turing.
+
+1. Let its running campaigns finish. Stop its old Kalaam, and start the new one.
+2. **Suspend the customer in the old console.** The script stops if it still works there.
+3. On the new server:
+
+       bash db_rollout/move_customer.sh --customer batra --from-db turing_db --db turing_db \
+            --server-env <the old server's .env.prod> --kalaam-url https://<its new Kalaam> \
+            --docker turing-prod-postgres --yes
+
+   The old database is reached with `OLD_PGHOST`, `OLD_PGPORT`, `OLD_PGUSER` and `OLD_PGPASSWORD`, and only read. If it cannot be
+   reached, take a dump there (`pg_dump -Fc`) and give it with `--from-dump`.
+4. In Bolna, have the customer's agents send their results to the new Turing (`/webhooks/voice`). An agent also used by a customer
+   still on the old Turing needs a copy of its own first: an agent has one address.
+5. In the new console: sync the agents, and check one real call from Kalaam to its result.
+
+The script copies the old database to the new server, runs the pre and post scripts on the copy, adds the customer's rows to
+the new database, all or none, and deletes the copy. It makes the tables if the new database is empty, takes a backup if it
+already has customers, and leaves those as they are. It can be run again: a customer already there is skipped.
+
+- `ENCRYPTION_KEY` must be the old server's, or the customer's saved keys cannot be read. The script checks.
+- **Going back:** the old database still has the customer as it was: reactivate it there, suspend it here, and change the
+  address in Bolna back. Calls made since the move are only in the new database.
+- **Adding a table** with neither `client_id` nor a link to one that has: say in `move_customer.sh` whose rows it holds, or the script stops.
+
+## Existing customer, on the same server
+
+The scripts read the database and do what it needs, with no questions when run unattended:
+
+    bash db_rollout/pre_db_cleanup.sh  --customer batra --db turing_db --docker turing-prod-postgres --yes
+    # deploy, wait 3 minutes
+    bash db_rollout/post_db_cleanup.sh --customer batra --db turing_db --docker turing-prod-postgres --yes --delete-old-data
+
+### 1. Rehearse on a copy (optional, same scripts)
 
 1. Dump production (`pg_dump -Fc`) and restore it into a new database, for example `batra_rehearsal`.
 2. `bash db_rollout/pre_db_cleanup.sh --customer batra --db batra_rehearsal --docker <container>`
@@ -55,19 +90,22 @@ old Turing sends to an updated Kalaam are refused; Kalaam reads those calls itse
    Do not change a client's webhook secret between the two scripts.
 5. Do it soon after the deploy: until then, a client that has old request log rows cannot be deleted in
    the console.
+6. On each customer's Kalaam server, once it is updated too: `python db_rollout/setup_lists_script.py --apply` sends its
+   Setup here. Without it, that Kalaam sends it the next night.
 
 **Going back:** before the post script, redeploy the previous version (the new columns and customer IDs do not
 affect it). After it, the previous version needs its backup restored, and calls made since are lost.
 
 ## New customer
 
-- **On an existing Turing:** no database work. Do step 3 only; nothing is copied from the other clients.
+- **On an existing Turing:** no database work. Do steps 3 and 4 only; nothing is copied from the other clients.
 - **On its own Turing:**
   1. Create an empty database, run `pre_db_cleanup.sh`, and deploy.
   2. Run `post_db_cleanup.sh`: the migrations still create the unused columns, and this drops them.
   3. In the console: add the client with its customer ID (the `CLIENT_NAME` of its Kalaam), approve it, set its
-     Bolna and AI keys and caller number, sync the agents and phone numbers and assign its own, and set its webhook URL and secret. Give Kalaam the API key and the same webhook secret.
+     Bolna, AI and (for refined transcripts) Google keys and caller number, sync the agents and phone numbers and assign its own, and set its webhook URL and secret. Give Kalaam the API key and the same webhook secret.
      Its other settings start as listed in Turing's README; change them there or in kalaam-console.
+  4. On the customer's Kalaam server: `python db_rollout/setup_lists_script.py --apply` sends its Setup here.
 
 ## What the steps do
 
@@ -75,9 +113,15 @@ affect it). After it, the previous version needs its backup restored, and calls 
 |---|---|---|
 | pre | Migrations `0024` to `0027`: `calls.voice_created_at`, the provider's time for the call; `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
 | pre | Migration `0028`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
-| pre and post | Every client has its own keys and call settings: clients without a Bolna key get the server's, encrypted, with its AI key for their provider if they have none that works, its caller number if they have none, and their webhook secret encrypted. Stops if a key is missing | 2026-12-28 |
+| pre | Migration `0029`: `client_setup_lists` also holds each centre's pathways, WhatsApp escalation types and its hospital and centre details with working hours, empty until its Kalaam sends them | 2026-12-29 |
+| pre | Migration `0030`: each client's own Google key in `client_config` | 2026-12-29 |
+| pre | Migration `0032`: each client's calling hours in `client_config`, 9 am to 8 pm to start with, and the hours each agent has in Bolna | 2026-12-29 |
+| pre | Calling hours: a client whose agents already have hours in Bolna keeps them (the hours they have in common), read from `agent_catalog.snapshot`. Check the hours it prints; change them in the console | 2026-12-29 |
+| pre | Migration `0031`: `calls.ended_at`, when the call ended, empty for old calls | 2026-12-29 |
+| pre and post | Every client has its own keys and call settings: clients without a Bolna key get the server's, encrypted, with its AI key for their provider if they have none that works, its caller number if they have none, and their webhook secret encrypted, and the server's Google key for refined transcripts if it has one. Stops if another key is missing | 2026-12-28 |
+| pre | Check: caller numbers used in the last 90 days that are neither assigned to the client nor its default. The new version refuses them; assign them in the console. Nothing is changed | 2026-12-29 |
 | post | Deleted: the plain webhook secrets (`client_config.webhook_secret`), without asking | 2026-12-28 |
-| pre | Customer ID: the client gets the `CLIENT_NAME` of its Kalaam as its ID (`clients.slug`); it asks which client | 2026-12-28 |
+| pre | Customer ID: the client gets the `CLIENT_NAME` of its Kalaam as its ID (`clients.slug`). It finds the client by its ID or name ("Batra Hospital" for `batra`); without `--yes` it asks. If no single client fits, the script does the rest and ends with an error | 2026-12-28 |
 | post | Every client has its settings: fills in a client the old version added after the pre script | 2026-12-28 |
 | post | Deleted: the extra prompt text (`client_config.analysis_prompt_hint`), without asking | 2026-12-28 |
 | post | Old calls get `voice_created_at` from their raw record; `updated_at` is left as it is | 2026-12-28 |
@@ -91,8 +135,8 @@ By hand, not in the scripts, where they exist:
   `TURING_REDIS_PASSWORD`, `CONSOLE_PUBLIC_URL`, `CLAIM_LINK_TTL_HOURS` and `REGISTER_RATE_LIMIT_PER_HOUR`.
 - In the same file, only after the post script: `VOICE_ENGINE_API_KEY`, `VOICE_ENGINE_TIMEOUT_SECONDS`,
   `VOICE_ENGINE_MAX_ATTEMPTS`, `VOICE_ENGINE_RETRY_DELAY_SECONDS`, `VOICE_DEFAULT_FROM_NUMBER`, `VALIDATE_AGENT_VARIABLES`,
-  `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Each client has its own now. `ENCRYPTION_KEY`
-  and `GOOGLE_API_KEY` (refined transcripts) stay.
+  `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY`. Each client has its own now. `ENCRYPTION_KEY`
+  stays.
 - After deploying, remove the Redis container nothing uses any more: `docker rm -f turing-prod-redis`.
 - Drop the `sql_agent_readonly` login from Kalaam's database.
 

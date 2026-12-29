@@ -101,10 +101,13 @@ class ClientConfigUpdate(BaseModel):
     voice_engine_timeout_seconds: float | None = None
     voice_engine_max_attempts: int | None = None
     voice_engine_retry_delay_seconds: float | None = None
+    call_start_hour: int | None = Field(default=None, ge=0, le=23)
+    call_end_hour: int | None = Field(default=None, ge=0, le=23)
     analysis_max_tokens: int | None = None
     # Write-only, like webhook_secret: stored encrypted, never returned in responses
     voice_engine_api_key: str | None = None
     analysis_llm_api_key: str | None = None
+    google_api_key: str | None = None
 
     @model_validator(mode="after")
     def refuse_empty_settings(self) -> ClientConfigUpdate:
@@ -112,6 +115,7 @@ class ClientConfigUpdate(BaseModel):
             "default_from_number",
             "webhook_url",
             "webhook_secret",
+            "google_api_key",
         }
         empty = sorted(
             name
@@ -133,9 +137,12 @@ class ClientConfigResponse(BaseModel):
     voice_engine_timeout_seconds: float
     voice_engine_max_attempts: int
     voice_engine_retry_delay_seconds: float
+    call_start_hour: int
+    call_end_hour: int
     analysis_llm_provider: str
     analysis_llm_model: str
     analysis_llm_api_key_set: bool
+    google_api_key_set: bool
     analysis_max_tokens: int
     default_workflow_code: str
     analysis_max_attempts: int

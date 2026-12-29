@@ -89,6 +89,7 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         "conversation_duration": 42,
         "batch_run_details": {"retry_count": 2, "batch_id": "b1"},
         "created_at": "2024-01-23T01:14:37Z",
+        "updated_at": "2024-01-23T01:16:00Z",
     }
 
     fields = store._call_fields_from_execution(payload)
@@ -106,6 +107,7 @@ def test_call_fields_from_execution_maps_well_formed_payload() -> None:
         "hangup_reason": "user_hangup",
         "retry_count": 2,
         "voice_created_at": datetime(2024, 1, 23, 1, 14, 37, tzinfo=timezone.utc),
+        "ended_at": datetime(2024, 1, 23, 1, 16, tzinfo=timezone.utc),
     }
 
 

@@ -15,7 +15,6 @@ class TranscriptAgentSettings(BaseSettings):
         extra="ignore",
     )
 
-    google_api_key: str | None = Field(default=None)
     transcript_agent_model: str = Field(default="google_genai:gemini-3.5-flash-lite")
     transcript_agent_timeout_seconds: float = Field(default=60.0, gt=0)
     transcript_agent_thinking_level: Literal["minimal", "low", "medium", "high"] = (

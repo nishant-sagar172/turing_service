@@ -32,6 +32,8 @@ _VALUES: dict[str, Any] = {
     "webhook_max_failures": 3,
     "results_per_pass": 200,
     "results_lookback_days": 7,
+    "call_start_hour": 9,
+    "call_end_hour": 20,
 }
 
 
@@ -60,11 +62,12 @@ def test_the_answer_has_every_setting_and_no_secret() -> None:
         webhook_secret_enc="encrypted",
         voice_engine_api_key_enc="encrypted",
         analysis_llm_api_key_enc="encrypted",
+        google_api_key_enc="encrypted",
     )
     answer = _config_response(config).model_dump()
     assert {name: answer[name] for name in _VALUES} == _VALUES
     assert answer["webhook_secret_set"] and answer["analysis_llm_api_key_set"]
-    assert answer["voice_engine_api_key_set"]
+    assert answer["voice_engine_api_key_set"] and answer["google_api_key_set"]
     assert "encrypted" not in str(answer)
 
 

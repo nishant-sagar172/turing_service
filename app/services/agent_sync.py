@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
 from app.db.models import AgentCatalog, ClientAgentConfig, ClientConfig
+from app.services import calling_hours
 from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.agent_sync")
@@ -57,6 +58,7 @@ async def sync_catalog(
         row.voice_account_id = account_id
         row.agent_name = snapshot.get("agent_name")
         row.agent_status = snapshot.get("agent_status")
+        calling_hours.note_engine_hours(row, snapshot)
         row.is_present = True
 
     removed = [
@@ -79,6 +81,7 @@ async def sync_catalog(
         .values(last_synced_at=now)
         .execution_options(synchronize_session=False)
     )
+    await calling_hours.ensure_all(session, voice_engines)
     return {
         "synced": len(snapshots),
         "removed": len(removed),

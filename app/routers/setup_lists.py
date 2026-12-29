@@ -1,4 +1,4 @@
-"""A centre's task types, outcomes and reasons, sent by its Kalaam (/v1/setup-lists)."""
+"""What a centre has in Kalaam's Setup, sent by its Kalaam (/v1/setup-lists)."""
 
 from __future__ import annotations
 

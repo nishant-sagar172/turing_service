@@ -287,6 +287,7 @@ def _config_response(config: ClientConfig) -> ClientConfigResponse:
         webhook_secret_set=bool(config.webhook_secret_enc),
         voice_engine_api_key_set=bool(config.voice_engine_api_key_enc),
         analysis_llm_api_key_set=bool(config.analysis_llm_api_key_enc),
+        google_api_key_set=bool(config.google_api_key_enc),
     )
 
 
@@ -324,7 +325,23 @@ async def update_config(
                     "send analysis_llm_api_key too.",
                 },
             )
-    for name in ("voice_engine_api_key", "analysis_llm_api_key", "webhook_secret"):
+    if "call_start_hour" in fields or "call_end_hour" in fields:
+        current = await tenants.get_or_create_config(session, client_id)
+        start = fields.get("call_start_hour", current.call_start_hour)
+        if start >= fields.get("call_end_hour", current.call_end_hour):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "invalid_calling_hours",
+                    "message": "call_start_hour must be before call_end_hour.",
+                },
+            )
+    for name in (
+        "voice_engine_api_key",
+        "analysis_llm_api_key",
+        "google_api_key",
+        "webhook_secret",
+    ):
         if name in fields:
             value = fields.pop(name)
             try:
@@ -831,7 +848,7 @@ async def admin_get_call(
     call_id: str,
     session: AsyncSession = Depends(get_session),
 ) -> CallDetail:
-    await _get_client_or_404(session, client_id)
+    client = await _get_client_or_404(session, client_id)
     call = await get_call_by_voice_id(session, client_id, call_id)
     if call is None:
         raise HTTPException(
@@ -847,8 +864,12 @@ async def admin_get_call(
     refined_transcript, refined_status = describe_refinement(
         call, await tenants.get_config(session, client_id)
     )
+    batch = await session.get(Batch, call.batch_id) if call.batch_id else None
 
     return CallDetail(
+        customer_id=client.slug,
+        center_id=batch.center_id if batch else None,
+        patient_id=call.patient_id,
         call_id=call.voice_call_id,
         agent_id=call.agent_id,
         batch_id=call.batch_id,

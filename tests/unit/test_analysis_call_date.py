@@ -36,6 +36,13 @@ def test_anchor_prefers_last_status_update() -> None:
     assert analysis_prompt.call_datetime_ist(call).date() == date(2026, 12, 16)
 
 
+def test_a_retry_after_midnight_keeps_the_day_the_call_ended() -> None:
+    call = _call(created_at=EARLY_UTC, updated_at=LATE_UTC)
+    call.ended_at = datetime(2026, 12, 15, 17, 30, tzinfo=timezone.utc)  # 23:00 IST
+
+    assert analysis_prompt.call_datetime_ist(call).date() == date(2026, 12, 15)
+
+
 def test_anchor_falls_back_to_created_at() -> None:
     assert analysis_prompt.call_datetime_ist(_call(created_at=LATE_UTC)).date() == date(
         2026, 12, 16

@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from fastapi import HTTPException
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -122,6 +123,30 @@ async def get_assigned_numbers(
     """E.164 strings for a client's assigned + present numbers."""
     pairs = await list_client_phone_numbers(session, client_id)
     return [cat.phone_number for _, cat in pairs]
+
+
+def _digits(number: str) -> str:
+    return "".join(c for c in number if c.isdigit())
+
+
+async def refuse_unassigned_numbers(
+    session: AsyncSession, config: ClientConfig, numbers: list[str]
+) -> None:
+    """403 when a caller number is neither assigned to the client nor its default."""
+    allowed = {_digits(config.default_from_number or "")} - {""}
+    if all(_digits(number) in allowed for number in numbers):
+        return
+    assigned = await get_assigned_numbers(session, config.client_id)
+    allowed.update(map(_digits, assigned))
+    for number in numbers:
+        if _digits(number) not in allowed:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "phone_number_not_assigned",
+                    "message": f"Caller number '{number}' is not assigned to this client.",
+                },
+            )
 
 
 async def set_client_phone_numbers(

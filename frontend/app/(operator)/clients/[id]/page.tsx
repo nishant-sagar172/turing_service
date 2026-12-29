@@ -237,6 +237,7 @@ function ConfigTab({ clientId }: { clientId: string }) {
   }, []);
   const [voiceKey, setVoiceKey] = useState("");
   const [aiKey, setAiKey] = useState("");
+  const [googleKey, setGoogleKey] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -257,12 +258,14 @@ function ConfigTab({ clientId }: { clientId: string }) {
       const payload: Partial<ClientConfig> = { ...draft };
       if (voiceKey.trim()) payload.voice_engine_api_key = voiceKey.trim();
       if (aiKey.trim()) payload.analysis_llm_api_key = aiKey.trim();
+      if (googleKey.trim()) payload.google_api_key = googleKey.trim();
       if (webhookSecret.trim()) payload.webhook_secret = webhookSecret.trim();
       const updated = await adminApi.updateConfig(clientId, payload);
       setConfig(updated);
       setDraft(updated);
       setVoiceKey("");
       setAiKey("");
+      setGoogleKey("");
       setWebhookSecret("");
       setSaved(true);
     } catch (e: unknown) {
@@ -307,6 +310,12 @@ function ConfigTab({ clientId }: { clientId: string }) {
             onChange={(v) => setDraft({ ...draft, voice_engine_max_attempts: v })} />
           <NumberField label="Wait before the second try, in seconds" value={draft.voice_engine_retry_delay_seconds}
             onChange={(v) => setDraft({ ...draft, voice_engine_retry_delay_seconds: v })} />
+        </div>
+        <div className="row">
+          <NumberField label="Calls from, hour of the day (0-23)" value={draft.call_start_hour}
+            onChange={(v) => setDraft({ ...draft, call_start_hour: v })} />
+          <NumberField label="Calls until, hour of the day (0-23)" value={draft.call_end_hour}
+            onChange={(v) => setDraft({ ...draft, call_end_hour: v })} />
         </div>
       </div>
 
@@ -357,6 +366,7 @@ function ConfigTab({ clientId }: { clientId: string }) {
         <SecretField label="API key" isSet={config?.analysis_llm_api_key_set} value={aiKey} onChange={setAiKey} />
         <NumberField label="Longest answer, in tokens (Anthropic only)" value={draft.analysis_max_tokens}
           onChange={(v) => setDraft({ ...draft, analysis_max_tokens: v })} />
+        <SecretField label="Google API key, for refined transcripts" isSet={config?.google_api_key_set} value={googleKey} onChange={setGoogleKey} />
       </div>
 
       <div style={{ marginTop: 16 }}>

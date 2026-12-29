@@ -161,6 +161,17 @@ class VoiceEngineClient:
         """GET /v2/agent/{agent_id} — full agent config (read-only introspection)."""
         return await self.request("GET", f"/v2/agent/{agent_id}")
 
+    async def set_calling_hours(
+        self, agent_id: str, start_hour: int, end_hour: int
+    ) -> Any:
+        """PATCH /v2/agent/{agent_id} — changes only the hours it may call in."""
+        hours = {"call_start_hour": start_hour, "call_end_hour": end_hour}
+        return await self.request(
+            "PATCH",
+            f"/v2/agent/{agent_id}",
+            json={"agent_config": {"calling_guardrails": hours}},
+        )
+
     async def list_phone_numbers(self) -> Any:
         """GET /phone-numbers/all — numbers owned on the account (caller IDs)."""
         return await self.request("GET", "/phone-numbers/all")

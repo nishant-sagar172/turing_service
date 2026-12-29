@@ -528,8 +528,13 @@ def build_tool_schema(workflow_code: str | None) -> dict[str, Any]:
 
 
 def call_datetime_ist(call: Call) -> datetime:
-    # Anchor: last status update (about when the call ended), else row creation.
-    return to_ist(call.updated_at or call.created_at or datetime.now(timezone.utc))
+    # updated_at is about right for a call saved before ended_at existed.
+    return to_ist(
+        call.ended_at
+        or call.updated_at
+        or call.created_at
+        or datetime.now(timezone.utc)
+    )
 
 
 def build_user_content(call: Call) -> str:

@@ -27,8 +27,6 @@ class Settings(BaseSettings):
     app_name: str = "turing_service"
     environment: str = "development"
     log_level: str = "INFO"
-    host: str = "0.0.0.0"
-    port: int = 8005
 
     voice_engine_base_url: str = Field(default="https://api.bolna.ai")
     voice_engine_page_size: int = Field(

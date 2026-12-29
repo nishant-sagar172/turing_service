@@ -48,7 +48,12 @@ elif [ "$(sql_value "SELECT count(*) FROM clients")" = 0 ]; then
     record "no clients yet - add this one with the customer ID $customer_id"
 else
     answer=""
-    if [ "$YES" != 1 ]; then
+    if find_client "$customer_id" \
+        && confirm "Is \"$CLIENT_NAME\" (ID now: $CLIENT_SLUG) the customer whose Kalaam has CLIENT_NAME=$customer_id?"; then
+        sql_value "UPDATE clients SET slug = '$customer_id' WHERE id = '$CLIENT_ID'" >> "$STEP_LOG" || fail_step
+        answer="APPLIED: $CLIENT_NAME has the ID $customer_id (was $CLIENT_SLUG)"
+    fi
+    if [ -z "$answer" ] && [ "$YES" != 1 ]; then
         while IFS='|' read -r id slug name; do
             if ask "Is \"$name\" (ID now: $slug) the customer whose Kalaam has CLIENT_NAME=$customer_id?"; then
                 sql_value "UPDATE clients SET slug = '$customer_id' WHERE id = '$id'" >> "$STEP_LOG" || fail_step
@@ -57,12 +62,40 @@ else
             fi
         done <<< "$(sql_value "SELECT id || '|' || slug || '|' || name FROM clients ORDER BY name")"
     fi
-    record "${answer:-NOT SET: no client has the ID $customer_id, so its Kalaam will be refused. Set it in the console}"
+    [ -n "$answer" ] || CUSTOMER_NOT_FOUND=1
+    record "${answer:-NOT SET: no single client is $customer_id, so its Kalaam will be refused. Set its customer ID in the console}"
 fi
 
 client_keys_step
 
+begin_step "Calling hours"
+# The copy is dropped by the post script; without it, the hours are already set.
+if column_exists agent_catalog snapshot; then
+    run_sql_step 2026-12-29_calling_hours_kept.sql
+else
+    record "already done"
+fi
+
+begin_step "Caller numbers"
+# The new version refuses a campaign whose caller number is neither assigned to its client nor the client's default.
+refused="$(sql_value "
+    SELECT string_agg(slug || ': ' || number, ', ' ORDER BY slug, number) FROM (
+        SELECT DISTINCT c.slug, b.from_number AS number
+          FROM batches b JOIN clients c ON c.id = b.client_id LEFT JOIN client_config s ON s.client_id = c.id
+         WHERE b.from_number <> '' AND b.created_at > now() - interval '90 days'
+           AND regexp_replace(b.from_number, '\\D', '', 'g') <> regexp_replace(coalesce(s.default_from_number, ''), '\\D', '', 'g')
+           AND NOT EXISTS (SELECT 1 FROM client_phone_numbers a JOIN phone_number_catalog p ON p.id = a.phone_number_id
+                            WHERE a.client_id = c.id AND p.is_present
+                              AND regexp_replace(p.phone_number, '\\D', '', 'g') = regexp_replace(b.from_number, '\\D', '', 'g'))
+    ) used")"
+if [ -n "$refused" ]; then
+    record "LOOK: used in the last 90 days but not assigned, so refused from now on - $refused. Assign them in the console"
+else
+    record "OK: every number used in the last 90 days is the client's own"
+fi
+
 # ── steps for a later rollout, to run before deploying, go here ──────────────
 
 print_summary
+[ -z "${CUSTOMER_NOT_FOUND:-}" ] || die "$CUSTOMER is not matched to a client: see Customer ID above. Everything else is done."
 printf '\nNext: deploy this version, then run post_db_cleanup.sh.\n'

@@ -47,7 +47,6 @@ database, below.
 |---|---|---|
 | `ADMIN_API_KEY` | required | Key for `/v1/admin/*`, used by the console |
 | `ENCRYPTION_KEY` | required | Encrypts each hospital's keys and webhook secret. Changing it makes the stored ones unreadable |
-| `GOOGLE_API_KEY` | unset | Refined transcripts, for hospitals that set a transcript language (`PUT /v1/me/transcript-language`). Unset: none are made |
 | `DATABASE_URL` | local Postgres on 5433 | Turing's own database |
 | `VOICE_ENGINE_BASE_URL` | `https://api.bolna.ai` | Bolna address |
 | `VOICE_ENGINE_PAGE_SIZE`, `VOICE_ENGINE_MAX_PAGES` | `1000`, `100` | Reading a campaign's calls from Bolna |
@@ -66,18 +65,20 @@ address, Bolna and LLM keys, caller number, agents and numbers are set there too
 after saving its Bolna key: hospitals can share one Bolna account or have their own.
 
 **Each hospital's settings** are its row in `client_config`, changed with
-`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and kept in memory: a change is used within 5 seconds. Turing
+`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and kept in memory: a change is used at once by the server process that saves it, and within a minute by the others. Turing
 does not check that a number is sensible.
 
 | Setting | Starts as | Purpose |
 |---|---|---|
-| `voice_engine_api_key` | none, required | Its Bolna API key. Write-only, as are the other two keys: the answer only says whether each is set |
+| `voice_engine_api_key` | none, required | Its Bolna API key. Write-only, as are the other keys: the answer only says whether each is set |
 | `voice_engine_timeout_seconds` | `30` | Timeout for Bolna requests |
 | `voice_engine_max_attempts`, `voice_engine_retry_delay_seconds` | `3`, `0.5` | Tries of a Bolna read, and the wait before the second (doubles after each) |
+| `call_start_hour`, `call_end_hour` | `9`, `20` | Its calling hours, 9 am to 8 pm in the patient's time zone. Set on its agents in Bolna, which moves a call outside them to the next allowed time. A change reaches campaigns already scheduled at the next agent sync. An agent shared by hospitals gets the hours they have in common. Change them here: do not switch them off in Bolna |
 | `default_from_number` | none | Caller number when the request has none |
 | `validate_agent_variables` | `true` | Reject calls missing a prompt variable |
 | `webhook_url`, `webhook_secret` | none | Where results go, and what signs them |
 | `analysis_llm_api_key` | none, required | The LLM's API key. Another provider needs its own |
+| `google_api_key` | none | Refined transcripts, once it has a transcript language (`PUT /v1/me/transcript-language`). Without it none are made |
 | `analysis_max_tokens` | `2048` | Longest answer allowed from Anthropic; a cut-off one leaves the call without an outcome |
 | `analysis_llm_provider`, `analysis_llm_model` | `openai`, `gpt-5.6-luna` | The LLM that classifies its calls |
 | `analysis_max_attempts`, `analysis_retry_delay_seconds` | `3`, `1` | Tries when the LLM fails, and the wait before the second (doubles after each) |
@@ -107,6 +108,11 @@ Every Kalaam request names who it is for. Without these it is refused:
 | Centre | `X-Center-Id` | Saved with a campaign |
 | Patient | `kalaam_patient_id` on each recipient, `X-Patient-Id` on `/v1/calls/{execution_id}` | Empty (recipient) or `none` (header) when the call is linked to no patient |
 
+A caller number (`from_phone_numbers`) must be one assigned to the client or its default number: 403
+`phone_number_not_assigned` otherwise. Without one, the default number is used.
+
+Every result and `/v1/calls/{execution_id}` answer with the same `customer_id`, `center_id` and `patient_id`.
+
 Create and schedule a campaign:
 
 ```bash
@@ -135,7 +141,7 @@ it when that address ends in `/call-completed`. When the client has a secret, th
 | Table | Holds |
 |---|---|
 | `clients`, `client_config`, `client_api_keys` | Each hospital, its settings and its hashed keys |
-| `client_setup_lists` | Each centre's task types, outcome groups, outcomes and reasons in use, sent by Kalaam after a Setup save and once a day. Nothing reads them yet |
+| `client_setup_lists` | What each centre has in Kalaam's Setup: hospital and centre details with working hours, pathways, task types, outcome groups, outcomes, reasons and WhatsApp escalation types in use. Sent by Kalaam, kept in memory (`client_settings.center_setup`). Classification does not use it yet |
 | `client_agent_config`, `client_phone_numbers` | The agents and numbers a client may use |
 | `agent_catalog`, `phone_number_catalog` | Copies of Bolna's agents and numbers |
 | `batches`, `calls`, `call_analysis` | Campaigns, calls and their classified outcomes |

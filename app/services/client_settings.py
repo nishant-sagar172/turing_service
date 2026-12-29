@@ -1,8 +1,9 @@
-"""Each client's settings (``client_config``), kept in memory.
+"""Each client's settings (``client_config``) and what its centres have in Kalaam's
+Setup (``client_setup_lists``), kept in memory.
 
 Every worker holds all of them, so a request or a finished call does not read them
-from the database. A cheap check every few seconds notices a change saved through
-another worker, and a full reload now and then notices one made directly in the
+from the database. The worker that saves a change uses it at once; a cheap check every
+minute notices one saved through another worker, and a full reload now and then notices one made directly in the
 database. There is no fallback: a setting a client needs and does not have is an error
 that names it.
 """
@@ -19,15 +20,17 @@ from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.core.encryption import EncryptionError, decrypt
-from app.db.models import Client, ClientConfig
+from app.db.models import Client, ClientConfig, ClientSetupLists
 from app.db.session import get_session_factory
 
 logger = logging.getLogger("turing.client_settings")
 
-_CHECK_SECONDS = 5.0
-_RELOAD_SECONDS = 60.0
+_CHECK_SECONDS = 60.0
+_RELOAD_SECONDS = 600.0
 
-Secret = Literal["voice_engine_api_key", "analysis_llm_api_key", "webhook_secret"]
+Secret = Literal[
+    "voice_engine_api_key", "analysis_llm_api_key", "google_api_key", "webhook_secret"
+]
 
 
 class SettingMissingError(Exception):
@@ -37,6 +40,7 @@ class SettingMissingError(Exception):
 class ClientSettings(NamedTuple):
     customer_id: str
     config: ClientConfig
+    centers: dict[uuid.UUID, ClientSetupLists]
 
 
 _clients: dict[uuid.UUID, ClientSettings] = {}
@@ -55,6 +59,8 @@ async def refresh() -> None:
                     func.count(ClientConfig.id),
                     func.max(ClientConfig.updated_at),
                     func.max(Client.updated_at),
+                    select(func.count(ClientSetupLists.center_id)).scalar_subquery(),
+                    select(func.max(ClientSetupLists.updated_at)).scalar_subquery(),
                 ).join(Client, Client.id == ClientConfig.client_id)
             )
         ).one()
@@ -65,10 +71,14 @@ async def refresh() -> None:
                     Client, Client.id == ClientConfig.client_id
                 )
             )
-            _clients = {
-                config.client_id: ClientSettings(slug, config)
+            clients = {
+                config.client_id: ClientSettings(slug, config, {})
                 for slug, config in rows.all()
             }
+            for setup in await session.scalars(select(ClientSetupLists)):
+                if setup.client_id in clients:
+                    clients[setup.client_id].centers[setup.center_id] = setup
+            _clients = clients
             _version, _loaded_at = version, now
     _checked_at = now
 
@@ -93,11 +103,21 @@ async def get(client_id: uuid.UUID) -> ClientConfig:
     """The client's settings; not attached to a session, so not to be changed."""
     await _refresh_if_due()
     if client_id not in _clients:
-        await refresh()  # added in the last few seconds
+        await refresh()  # added since the last check
     found = _clients.get(client_id)
     if found is None:
         raise SettingMissingError(f"Client {client_id} has no settings.")
     return found.config
+
+
+async def center_setup(
+    client_id: uuid.UUID, center_id: uuid.UUID
+) -> ClientSetupLists | None:
+    """What the centre has in Kalaam's Setup; None until its Kalaam sends it. Not
+    attached to a session, so not to be changed."""
+    await _refresh_if_due()
+    found = _clients.get(client_id)
+    return found.centers.get(center_id) if found else None
 
 
 def customer_id_of(client_id: uuid.UUID) -> str:

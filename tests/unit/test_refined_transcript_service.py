@@ -124,13 +124,14 @@ def _config(
     language: str | None = "kn", webhook_url: str | None = None
 ) -> ClientConfig:
     return ClientConfig(
-        settings={"transcript_language": language}, webhook_url=webhook_url
+        settings={"transcript_language": language},
+        webhook_url=webhook_url,
+        google_api_key_enc="the client's key",
     )
 
 
-def _settings(api_key: str | None = "test-key") -> TranscriptAgentSettings:
+def _settings() -> TranscriptAgentSettings:
     return TranscriptAgentSettings(
-        google_api_key=api_key,
         transcript_agent_model="google_genai:test",
         transcript_agent_timeout_seconds=30,
     )
@@ -154,7 +155,16 @@ class _World:
         monkeypatch.setattr(
             service, "get_transcript_agent_settings", lambda: self.settings
         )
-        monkeypatch.setattr(agent, "_chat_model", lambda *_args, **_kwargs: self.model)
+        monkeypatch.setattr(
+            service.client_settings, "decrypt", lambda stored, _key: stored
+        )
+        self.keys_used: list[str] = []
+
+        def chat_model(_name: str, api_key: str, *_args: Any) -> _Model:
+            self.keys_used.append(api_key)
+            return self.model
+
+        monkeypatch.setattr(agent, "_chat_model", chat_model)
 
     async def refine(self) -> None:
         await service.refine_call(self.call.id)
@@ -221,14 +231,22 @@ async def test_no_language_makes_no_request(
 async def test_missing_api_key_warns_and_uses_no_attempt(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
-    world.settings = _settings(api_key=None)
+    assert world.config is not None
+    world.config.google_api_key_enc = None
 
     with caplog.at_level(logging.WARNING):
         await world.refine()
 
     assert world.model.requests == 0
     assert world.database.updates == []
-    assert "GOOGLE_API_KEY" in caplog.text
+    assert "google_api_key is not set" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_called_with_the_clients_own_key(world: _World) -> None:
+    await world.refine()
+
+    assert world.keys_used == ["the client's key"]
 
 
 @pytest.mark.parametrize(

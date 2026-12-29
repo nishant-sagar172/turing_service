@@ -99,10 +99,15 @@ export interface ClientConfig {
   voice_engine_timeout_seconds?: number;
   voice_engine_max_attempts?: number;
   voice_engine_retry_delay_seconds?: number;
+  /** Hours of the day (0-23) calls may be placed in. */
+  call_start_hour?: number;
+  call_end_hour?: number;
   analysis_llm_provider?: string | null;
   analysis_llm_model?: string | null;
   analysis_llm_api_key_set?: boolean;
   analysis_llm_api_key?: string;
+  google_api_key_set?: boolean;
+  google_api_key?: string;
   analysis_max_tokens?: number;
   /** Fallback workflow for batches that do not set one, and for single calls. */
   default_workflow_code?: string | null;

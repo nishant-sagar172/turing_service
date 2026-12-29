@@ -20,7 +20,8 @@ from app.core.encryption import EncryptionError, decrypt, encrypt
 
 _CLIENTS = text(
     "SELECT s.id, c.slug, s.webhook_secret, s.default_from_number,"
-    " s.analysis_llm_provider, s.analysis_llm_api_key_enc"
+    " s.analysis_llm_provider, s.analysis_llm_api_key_enc,"
+    " s.settings->>'transcript_language' AS transcript_language"
     " FROM client_config s JOIN clients c ON c.id = s.client_id"
     " WHERE s.voice_engine_api_key_enc IS NULL ORDER BY c.slug FOR UPDATE OF s"
 )
@@ -81,6 +82,7 @@ async def _fill(connection: Any) -> str:
         for name, (column, convert) in _OPTIONAL.items()
         if _env(name)
     }
+    unrefined: list[str] = []
     for client in clients:
         values = {
             **shared,
@@ -97,10 +99,20 @@ async def _fill(connection: Any) -> str:
             if not _env(name):
                 sys.exit(f"{client.slug} has no AI key of its own and no {name} is set")
             values["analysis_llm_api_key_enc"] = encrypt(_env(name), encryption_key)
+        if _env("GOOGLE_API_KEY"):
+            values["google_api_key_enc"] = encrypt(
+                _env("GOOGLE_API_KEY"), encryption_key
+            )
+        elif client.transcript_language:
+            unrefined.append(client.slug)
         assignments = ", ".join(f"{column} = :{column}" for column in values)
         await connection.execute(
             text(f"UPDATE client_config SET {assignments} WHERE id = :id"),
             {**values, "id": client.id},
+        )
+    if unrefined:
+        names += "; no GOOGLE_API_KEY, so no refined transcripts for: " + ", ".join(
+            unrefined
         )
     return f"APPLIED: {names}"
 

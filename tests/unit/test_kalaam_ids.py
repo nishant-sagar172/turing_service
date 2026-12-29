@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -17,6 +19,7 @@ from app import middleware
 from app.auth import TenantContext
 from app.db.models import Batch, Call
 from app.dependencies import get_center_id, require_patient_id
+from app.routers import calls
 from app.schemas.admin import CreateClientRequest
 from app.schemas.batches import CreateBatchRequest
 from app.services.outcome_notifier import build_batch_event, build_outcome
@@ -115,3 +118,19 @@ def test_the_customer_id_is_kept_as_kalaam_sends_it() -> None:
     assert CreateClientRequest(name="Max", slug=" Max_Delhi ").slug == "max_delhi"
     with pytest.raises(ValidationError):
         CreateClientRequest(name="Max", slug="max delhi")
+
+
+@pytest.mark.parametrize("batch", [Batch(center_id=CENTER, from_number="+91"), None])
+def test_one_calls_details_carry_the_customer_centre_and_patient(
+    monkeypatch: pytest.MonkeyPatch, batch: Batch | None
+) -> None:
+    call = Call(agent_id="a", status="completed", patient_id=PATIENT, batch=batch)
+    monkeypatch.setattr(calls, "get_call_by_voice_id", AsyncMock(return_value=call))
+    session = MagicMock(refresh=AsyncMock(), execute=AsyncMock())
+    session.execute.return_value.scalar_one_or_none = lambda: None
+    tenant = TenantContext(uuid.UUID(int=3), "hospital", "Hospital", "active")
+    detail = asyncio.run(
+        calls.get_call("x", MagicMock(), tenant, MagicMock(), MagicMock(), session)
+    )
+    assert (detail.customer_id, detail.patient_id) == ("hospital", PATIENT)
+    assert detail.center_id == (CENTER if batch else None)

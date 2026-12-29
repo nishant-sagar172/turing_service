@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
 from app.schemas.calls import MakeCallRequest, MakeCallResponse
-from app.services import agent_sync, client_settings
+from app.services import agent_sync, calling_hours, client_settings, phone_number_sync
 from app.services.store import record_call
 from app.services.variables import check, resolve_variables
 
@@ -33,6 +33,10 @@ async def place_call(
         )
 
     config = await client_settings.get(client_id)
+    if body.from_phone_number is not None:
+        await phone_number_sync.refuse_unassigned_numbers(
+            session, config, [body.from_phone_number]
+        )
     warnings: list[str] = []
     do_validate = config.validate_agent_variables if validate is None else validate
     if do_validate and body.user_data:
@@ -68,6 +72,7 @@ async def place_call(
     if from_phone_number and "from_phone_number" not in payload:
         payload["from_phone_number"] = from_phone_number
 
+    await calling_hours.ensure(session, voice_engine, body.agent_id)
     result = await voice_engine.make_call(payload)
     response = MakeCallResponse.model_validate(result)
     response.warnings = warnings

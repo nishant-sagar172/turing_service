@@ -113,6 +113,8 @@ class ClientConfig(TimestampMixin, Base):
     default_from_number: Mapped[str | None] = mapped_column(String(32))
     # What the client chose for itself: transcript_language.
     settings: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Refines its transcripts, when it chose a language.
+    google_api_key_enc: Mapped[str | None] = mapped_column(Text)
     webhook_url: Mapped[str | None] = mapped_column(Text)
     webhook_secret_enc: Mapped[str | None] = mapped_column(Text)
     # Refuse a call or campaign that lacks a variable the agent's prompt needs.
@@ -132,6 +134,13 @@ class ClientConfig(TimestampMixin, Base):
     )
     voice_engine_retry_delay_seconds: Mapped[float] = mapped_column(
         Float, server_default="0.5", nullable=False
+    )
+    # Hours of the day, in the patient's time zone: calls from the start until the end.
+    call_start_hour: Mapped[int] = mapped_column(
+        Integer, server_default="9", nullable=False
+    )
+    call_end_hour: Mapped[int] = mapped_column(
+        Integer, server_default="20", nullable=False
     )
 
     # The AI that reads finished calls.
@@ -179,7 +188,7 @@ class ClientConfig(TimestampMixin, Base):
 
 
 class ClientSetupLists(Base):
-    """One centre's task types and outcomes in use, as its Kalaam last sent them."""
+    """What one centre has in Kalaam's Setup, as its Kalaam last sent it."""
 
     __tablename__ = "client_setup_lists"
 
@@ -189,10 +198,19 @@ class ClientSetupLists(Base):
         primary_key=True,
     )
     center_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    # Empty only in a row saved before Kalaam sent them (escalation_types too).
+    hospital: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    center: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    pathways: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     task_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     outcome_groups: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    escalation_types: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     # When Kalaam read them; an older reading never replaces a newer one.
     read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # When it was saved here: how the other workers notice (client_settings.py).
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class AgentCatalog(TimestampMixin, Base):
@@ -207,6 +225,9 @@ class AgentCatalog(TimestampMixin, Base):
     voice_account_id: Mapped[str | None] = mapped_column(String(64))
     agent_name: Mapped[str | None] = mapped_column(String(256))
     agent_status: Mapped[str | None] = mapped_column(String(32))
+    # Its calling hours on the voice engine, as last read or set.
+    call_start_hour: Mapped[int | None] = mapped_column(Integer)
+    call_end_hour: Mapped[int | None] = mapped_column(Integer)
     is_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -365,6 +386,9 @@ class Call(TimestampMixin, Base):
     retry_count: Mapped[int | None] = mapped_column(Integer)
     # The voice engine's own execution time; created_at is when turing saved the row.
     voice_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the voice engine reported it finished. Dates said in the call count from
+    # it: retries move updated_at, and voice_created_at is when the call was queued.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set once the terminal outcome has been delivered to the client (or there
     # was nothing to deliver). NULL means "still owes a client notification":
     # completion claims the row with a conditional UPDATE so the outcome is

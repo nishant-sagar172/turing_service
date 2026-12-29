@@ -115,6 +115,10 @@ class RefinedTranscript(BaseModel):
 
 
 class CallDetail(CallListItem):
+    # Kalaam's; None where the call was made without one.
+    customer_id: str
+    center_id: uuid.UUID | None
+    patient_id: uuid.UUID | None
     transcript: str | None
     extracted_data: dict[str, Any] | None
     patient_ref: str | None

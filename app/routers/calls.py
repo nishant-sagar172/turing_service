@@ -183,10 +183,8 @@ async def get_call(
         )
     ).scalar_one_or_none()
 
-    from_number = call.from_number
-    if from_number is None and call.batch_id is not None:
-        await session.refresh(call, attribute_names=["batch"])
-        from_number = call.batch.from_number if call.batch else None
+    await session.refresh(call, attribute_names=["batch"])
+    from_number = call.from_number or (call.batch.from_number if call.batch else None)
 
     # A sync in this request expires it, and async sessions cannot lazy-load.
     if "updated_at" in inspect(call).expired_attributes:
@@ -197,6 +195,9 @@ async def get_call(
     )
 
     return CallDetail(
+        customer_id=tenant.slug,
+        center_id=call.batch.center_id if call.batch else None,
+        patient_id=call.patient_id,
         call_id=call.voice_call_id,
         agent_id=call.agent_id,
         batch_id=call.batch_id,
