@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.voice_engine import VoiceEngineError
+from app.services.client_settings import SettingMissingError
 
 logger = logging.getLogger("turing.errors")
 
@@ -51,6 +52,15 @@ def register_error_handlers(app: FastAPI) -> None:
             error="voice_engine_error",
             message=str(exc),
             detail=exc.payload,
+        )
+
+    @app.exception_handler(SettingMissingError)
+    async def _setting_missing(
+        request: Request, exc: SettingMissingError
+    ) -> JSONResponse:
+        logger.error("%s", exc)
+        return envelope(
+            request, status_code=503, error="setting_missing", message=str(exc)
         )
 
     @app.exception_handler(StarletteHTTPException)

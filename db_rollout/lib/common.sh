@@ -139,11 +139,17 @@ alembic_run() {   # alembic, with arguments, on this database
     # The settings need these two keys to load; the migrations do not use them.
     if [ -n "$DOCKER" ]; then
         docker run --rm --network "container:$DOCKER" -e DATABASE_URL \
-            -e LLM_PROVIDER -e LLM_MODEL -e VOICE_ENGINE_API_KEY=unused -e ADMIN_API_KEY=unused "$MIGRATE_IMAGE" alembic "$@"
+            -e LLM_PROVIDER -e LLM_MODEL -e ENCRYPTION_KEY=unused -e ADMIN_API_KEY=unused "$MIGRATE_IMAGE" alembic "$@"
     else
-        ( cd "$REPO_DIR" && VOICE_ENGINE_API_KEY=unused ADMIN_API_KEY=unused \
+        ( cd "$REPO_DIR" && ENCRYPTION_KEY=unused ADMIN_API_KEY=unused \
             PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m alembic "$@" )
     fi
+}
+
+build_image() {   # Turing's code from this checkout, for what runs in Python
+    [ -n "$DOCKER" ] || return 0
+    note "building this checkout's code (the first time takes a few minutes)"
+    docker build -q -t "$MIGRATE_IMAGE" "$REPO_DIR" > "$STEP_LOG" 2>&1 || fail_step
 }
 
 # ── steps ────────────────────────────────────────────────────────────────────
@@ -222,18 +228,50 @@ env_file_value() {   # file, name: its value without quotes or a comment
         | sed -E "s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^([\"'])(.*)\1$/\2/"
 }
 
-# The AI for clients without their own: LLM_PROVIDER and LLM_MODEL of this shell or of .env.prod, else the default.
+# The AI for clients without their own: LLM_PROVIDER and LLM_MODEL of this shell or of .env.prod.
+# Without an LLM_MODEL, each client gets the default model of its own provider.
 load_ai_model() {
     local file="$REPO_DIR/.env.prod"
-    if [ -z "${LLM_PROVIDER:-}" ] && [ -f "$file" ]; then
+    if [ -z "${LLM_PROVIDER:-}${LLM_MODEL:-}" ] && [ -f "$file" ]; then
         LLM_PROVIDER="$(env_file_value "$file" LLM_PROVIDER)" LLM_MODEL="$(env_file_value "$file" LLM_MODEL)"
     fi
-    case "${LLM_PROVIDER:-}" in openai|anthropic) ;; *) LLM_PROVIDER="openai" LLM_MODEL="" ;; esac
-    if [ -z "${LLM_MODEL:-}" ]; then
-        if [ "$LLM_PROVIDER" = anthropic ]; then LLM_MODEL="claude-haiku-4-5-20251001"; else LLM_MODEL="gpt-5.6-luna"; fi
-    fi
+    case "${LLM_PROVIDER:=openai}" in openai|anthropic) ;; *) LLM_PROVIDER="openai" LLM_MODEL="" ;; esac
+    : "${LLM_MODEL:=}"
     export LLM_PROVIDER LLM_MODEL
-    note "clients without their own AI model get: $LLM_PROVIDER, $LLM_MODEL"
+    note "clients without their own AI model get: $LLM_PROVIDER, ${LLM_MODEL:-the default model of their provider}"
+}
+
+# The server's own settings that become each client's: from this shell, or from .env.prod.
+# docker-compose.prod.yml never passed the last three to the server, so .env.prod does not count for them.
+SERVER_SETTINGS="ENCRYPTION_KEY VOICE_ENGINE_API_KEY VOICE_ENGINE_TIMEOUT_SECONDS VOICE_DEFAULT_FROM_NUMBER
+    OPENAI_API_KEY ANTHROPIC_API_KEY"
+SERVER_SETTINGS_SHELL_ONLY="VOICE_ENGINE_MAX_ATTEMPTS VOICE_ENGINE_RETRY_DELAY_SECONDS VALIDATE_AGENT_VARIABLES"
+
+# Both scripts run it: the version before can add a client between them.
+client_keys_step() {
+    begin_step "Every client has its own keys and call settings"
+    if ! column_exists client_config webhook_secret; then record "already done"; return; fi
+    if [ "$(sql_value "SELECT count(*) FROM client_config WHERE voice_engine_api_key_enc IS NULL")" = 0 ]; then
+        record "already done"
+        return
+    fi
+    local file="$REPO_DIR/.env.prod" name docker_env=()
+    for name in $SERVER_SETTINGS; do
+        if [ -z "${!name:-}" ] && [ -f "$file" ]; then printf -v "$name" '%s' "$(env_file_value "$file" "$name")"; fi
+        export "${name?}"
+    done
+    note "copying the server's keys and call settings to: $(sql_value "SELECT string_agg(c.slug, ', ' ORDER BY c.slug)
+        FROM client_config s JOIN clients c ON c.id = s.client_id WHERE s.voice_engine_api_key_enc IS NULL")"
+    confirm "Copy them?" || stop_by_answer
+    if [ -n "$DOCKER" ]; then
+        for name in $SERVER_SETTINGS $SERVER_SETTINGS_SHELL_ONLY; do docker_env+=(-e "$name"); done
+        docker run --rm -i --network "container:$DOCKER" -e DATABASE_URL "${docker_env[@]}" "$MIGRATE_IMAGE" python - \
+            < "$ROLLOUT_DIR/lib/server_settings_to_clients.py" > "$STEP_LOG" 2>&1 || fail_step "$(tail -n 1 "$STEP_LOG" | tr -d '\r')"
+    else
+        ( cd "$REPO_DIR" && PYTHONDONTWRITEBYTECODE=1 "$PYTHON" - ) \
+            < "$ROLLOUT_DIR/lib/server_settings_to_clients.py" > "$STEP_LOG" 2>&1 || fail_step "$(tail -n 1 "$STEP_LOG" | tr -d '\r')"
+    fi
+    record "$(tail -n 1 "$STEP_LOG" | tr -d '\r')"
 }
 
 # Run one SQL file in one transaction. Its last output line is the step's result.

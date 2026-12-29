@@ -1,7 +1,6 @@
 """LLM-based call outcome classification.
 
-The provider and model are the client's own (``client_config``), as are its retries.
-Its API key is its own if it has one, else the server's.
+The provider, model, API key and retries are the client's own (``client_config``).
 
 Both Anthropic and OpenAI paths enforce structured output via tool/schema
 constraints — the model cannot return values outside the allowed enum set.
@@ -43,9 +42,8 @@ def _is_provider_down(exc: Exception) -> bool:
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import Settings
-from app.core.encryption import EncryptionError, decrypt
 from app.db.models import Batch, Call, CallAnalysis, ClientConfig
+from app.services import client_settings
 from app.services.analysis_prompt import (
     URGENCY_LEVELS,
     build_system_prompt,
@@ -64,24 +62,6 @@ logger = logging.getLogger("turing.analysis")
 
 # Marks an analysis derived from the call status alone, with no transcript.
 STATUS_CLASSIFIER_MODEL = "status-classifier/v1"
-
-# ── API key ───────────────────────────────────────────────────────────────────
-
-
-def _resolve_api_key(settings: Settings, config: ClientConfig) -> str | None:
-    if config.analysis_llm_api_key_enc and settings.encryption_key:
-        try:
-            return decrypt(config.analysis_llm_api_key_enc, settings.encryption_key)
-        except EncryptionError:
-            logger.warning(
-                "Failed to decrypt per-client LLM API key; falling back to system key"
-            )
-    return (
-        settings.anthropic_api_key
-        if config.analysis_llm_provider == "anthropic"
-        else settings.openai_api_key
-    )
-
 
 # ── LLM client caching ───────────────────────────────────────────────────────
 
@@ -122,14 +102,15 @@ async def _call_anthropic(
     system: str,
     user_content: str,
     tool_schema: dict[str, Any],
+    max_tokens: int,
 ) -> dict[str, Any]:
     client = _get_anthropic_client(api_key)
     response = await client.messages.create(
         model=model,
-        # Headroom for the full structured output (summary + reason + two
+        # Needs room for the full structured output (summary + reason + two
         # arrays): 1024 truncated verbose calls, which then hard-fail as
         # unretryable and never get an analysis row at all.
-        max_tokens=2048,
+        max_tokens=max_tokens,
         system=system,
         tools=[tool_schema],
         tool_choice={"type": "tool", "name": "classify_call"},
@@ -224,7 +205,6 @@ async def _resolve_workflow_code(
 async def classify_transcript(
     call: Call,
     workflow_code: str,
-    settings: Settings,
     client_config: ClientConfig,
 ) -> dict[str, Any] | None:
     """The analysis columns for a call's transcript, or None if it can't be read.
@@ -244,14 +224,11 @@ async def classify_transcript(
         logger.error("Client %s has no AI provider or model set", call.client_id)
         raise AnalysisUnavailable("no provider or model")
     max_attempts = client_config.analysis_max_attempts
-    api_key = _resolve_api_key(settings, client_config)
-    if not api_key:
-        logger.warning(
-            "No LLM API key available (provider=%s) for call %s — skipping analysis",
-            provider,
-            call.id,
-        )
-        return None
+    try:
+        api_key = client_settings.required_secret(client_config, "analysis_llm_api_key")
+    except client_settings.SettingMissingError as exc:
+        logger.error("Call %s not analysed: %s", call.id, exc)
+        raise AnalysisUnavailable(str(exc)) from exc
 
     system = build_system_prompt(workflow_code)
     tool_schema = build_tool_schema(workflow_code)
@@ -264,7 +241,12 @@ async def classify_transcript(
         try:
             if provider == "anthropic":
                 result = await _call_anthropic(
-                    api_key, model, system, user_content, tool_schema
+                    api_key,
+                    model,
+                    system,
+                    user_content,
+                    tool_schema,
+                    client_config.analysis_max_tokens,
                 )
             else:
                 result = await _call_openai(
@@ -386,13 +368,12 @@ async def save_analysis(
 async def analyze_call(
     session: AsyncSession,
     call: Call,
-    settings: Settings,
     client_config: ClientConfig,
 ) -> CallAnalysis | None:
     """Classify a call on request and save the result; None if it failed."""
     workflow_code = await _resolve_workflow_code(session, call, client_config)
     try:
-        fields = await classify_transcript(call, workflow_code, settings, client_config)
+        fields = await classify_transcript(call, workflow_code, client_config)
     except AnalysisUnavailable:
         return None
     if fields is None:

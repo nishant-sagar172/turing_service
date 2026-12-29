@@ -111,9 +111,27 @@ class ClientConfig(TimestampMixin, Base):
     )
     default_from_number: Mapped[str | None] = mapped_column(String(32))
     webhook_url: Mapped[str | None] = mapped_column(Text)
-    webhook_secret: Mapped[str | None] = mapped_column(String(128))
+    webhook_secret_enc: Mapped[str | None] = mapped_column(Text)
+    # Refuse a call or campaign that lacks a variable the agent's prompt needs.
+    validate_agent_variables: Mapped[bool] = mapped_column(
+        Boolean, server_default="true", nullable=False
+    )
 
-    # The AI that reads finished calls; without a key of its own, the server's is used.
+    # Its voice-engine (Bolna) account. The ID is what the last sync read with the key.
+    voice_engine_api_key_enc: Mapped[str | None] = mapped_column(Text)
+    voice_account_id: Mapped[str | None] = mapped_column(String(64))
+    voice_engine_timeout_seconds: Mapped[float] = mapped_column(
+        Float, server_default="30", nullable=False
+    )
+    # Tries of a read; the wait before the second doubles after each.
+    voice_engine_max_attempts: Mapped[int] = mapped_column(
+        Integer, server_default="3", nullable=False
+    )
+    voice_engine_retry_delay_seconds: Mapped[float] = mapped_column(
+        Float, server_default="0.5", nullable=False
+    )
+
+    # The AI that reads finished calls.
     analysis_llm_provider: Mapped[str] = mapped_column(
         String(32), server_default="openai", nullable=False
     )
@@ -121,6 +139,10 @@ class ClientConfig(TimestampMixin, Base):
         String(128), server_default="gpt-5.6-luna", nullable=False
     )
     analysis_llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
+    # The longest answer allowed; a truncated one leaves the call without an outcome.
+    analysis_max_tokens: Mapped[int] = mapped_column(
+        Integer, server_default="2048", nullable=False
+    )
     default_workflow_code: Mapped[str] = mapped_column(
         String(32), server_default="opd", nullable=False
     )
@@ -179,6 +201,7 @@ class AgentCatalog(TimestampMixin, Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     voice_agent_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    voice_account_id: Mapped[str | None] = mapped_column(String(64))
     agent_name: Mapped[str | None] = mapped_column(String(256))
     agent_status: Mapped[str | None] = mapped_column(String(32))
     is_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -219,6 +242,7 @@ class PhoneNumberCatalog(TimestampMixin, Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     phone_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    voice_account_id: Mapped[str | None] = mapped_column(String(64))
     telephony_provider: Mapped[str | None] = mapped_column(String(64))
     rented: Mapped[bool | None] = mapped_column(Boolean)
     renewal_at: Mapped[str | None] = mapped_column(String(64))

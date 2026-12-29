@@ -172,6 +172,54 @@ function KeysTab({ clientId }: { clientId: string }) {
   );
 }
 
+/** The voice engine agents and numbers a client may use: its own account's, and what it has now. */
+function inAccount(itemAccount?: string | null, clientAccount?: string | null): boolean {
+  return !itemAccount || !clientAccount || itemAccount === clientAccount;
+}
+
+interface SecretFieldProps {
+  label: string;
+  isSet?: boolean;
+  value: string;
+  onChange: (value: string) => void;
+}
+
+function SecretField({ label, isSet, value, onChange }: SecretFieldProps) {
+  return (
+    <div>
+      <label>
+        {label}{" "}
+        <span className={`badge ${isSet ? "ok" : "warn"}`} style={{ fontSize: 11, verticalAlign: "middle" }}>
+          {isSet ? "set" : "not set"}
+        </span>
+      </label>
+      <input
+        type="password"
+        value={value}
+        placeholder={isSet ? "Enter a new one to replace" : `Enter ${label}`}
+        onChange={(e) => onChange(e.target.value)}
+        autoComplete="off"
+      />
+    </div>
+  );
+}
+
+interface NumberFieldProps {
+  label: string;
+  value?: number;
+  onChange: (value: number | undefined) => void;
+}
+
+function NumberField({ label, value, onChange }: NumberFieldProps) {
+  return (
+    <div>
+      <label>{label}</label>
+      <input type="number" min={0} step="any" value={value ?? ""}
+        onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))} />
+    </div>
+  );
+}
+
 // ── Config tab ────────────────────────────────────────────────────────────────
 
 function ConfigTab({ clientId }: { clientId: string }) {
@@ -187,8 +235,9 @@ function ConfigTab({ clientId }: { clientId: string }) {
         setWorkflowsError(e instanceof Error ? e.message : String(e)),
       );
   }, []);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [clearApiKey, setClearApiKey] = useState(false);
+  const [voiceKey, setVoiceKey] = useState("");
+  const [aiKey, setAiKey] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -203,19 +252,18 @@ function ConfigTab({ clientId }: { clientId: string }) {
   async function save() {
     setBusy(true);
     setSaved(false);
+    setError(null);
     try {
       const payload: Partial<ClientConfig> = { ...draft };
-      if (clearApiKey) {
-        payload.analysis_llm_api_key = null;
-      } else if (apiKeyInput.trim()) {
-        payload.analysis_llm_api_key = apiKeyInput.trim();
-      }
-      delete payload.analysis_llm_api_key_set;
+      if (voiceKey.trim()) payload.voice_engine_api_key = voiceKey.trim();
+      if (aiKey.trim()) payload.analysis_llm_api_key = aiKey.trim();
+      if (webhookSecret.trim()) payload.webhook_secret = webhookSecret.trim();
       const updated = await adminApi.updateConfig(clientId, payload);
       setConfig(updated);
       setDraft(updated);
-      setApiKeyInput("");
-      setClearApiKey(false);
+      setVoiceKey("");
+      setAiKey("");
+      setWebhookSecret("");
       setSaved(true);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed");
@@ -240,6 +288,25 @@ function ConfigTab({ clientId }: { clientId: string }) {
           <label>Webhook URL</label>
           <input type="url" value={draft.webhook_url ?? ""} placeholder="https://…"
             onChange={(e) => setDraft({ ...draft, webhook_url: e.target.value || null })} />
+        </div>
+        <SecretField label="Webhook secret" isSet={config?.webhook_secret_set} value={webhookSecret} onChange={setWebhookSecret} />
+        <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input type="checkbox" style={{ width: "auto" }} checked={draft.validate_agent_variables ?? false}
+            onChange={(e) => setDraft({ ...draft, validate_agent_variables: e.target.checked })} />
+          Reject calls missing a prompt variable
+        </label>
+      </div>
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <h2>Voice engine</h2>
+        <SecretField label="Voice engine API key" isSet={config?.voice_engine_api_key_set} value={voiceKey} onChange={setVoiceKey} />
+        <NumberField label="Timeout, in seconds" value={draft.voice_engine_timeout_seconds}
+          onChange={(v) => setDraft({ ...draft, voice_engine_timeout_seconds: v })} />
+        <div className="row">
+          <NumberField label="Tries of a read" value={draft.voice_engine_max_attempts}
+            onChange={(v) => setDraft({ ...draft, voice_engine_max_attempts: v })} />
+          <NumberField label="Wait before the second try, in seconds" value={draft.voice_engine_retry_delay_seconds}
+            onChange={(v) => setDraft({ ...draft, voice_engine_retry_delay_seconds: v })} />
         </div>
       </div>
 
@@ -287,38 +354,9 @@ function ConfigTab({ clientId }: { clientId: string }) {
             Used when a call or batch does not set its own workflow.
           </p>
         </div>
-        <div>
-          <label>
-            API key{" "}
-            <span className={`badge ${config?.analysis_llm_api_key_set ? "ok" : "warn"}`} style={{ fontSize: 11, verticalAlign: "middle" }}>
-              {config?.analysis_llm_api_key_set ? "set" : "not set"}
-            </span>
-          </label>
-          {clearApiKey ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span className="muted" style={{ fontSize: 13 }}>Key will be cleared on save.</span>
-              <button className="secondary" style={{ fontSize: 12, padding: "4px 10px" }}
-                onClick={() => setClearApiKey(false)}>Cancel</button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <input
-                type="password"
-                value={apiKeyInput}
-                placeholder={config?.analysis_llm_api_key_set ? "Enter new key to replace" : "Enter API key"}
-                style={{ flex: 1, minWidth: 200 }}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                autoComplete="off"
-              />
-              {config?.analysis_llm_api_key_set && (
-                <button className="danger" style={{ fontSize: 12, padding: "4px 10px", whiteSpace: "nowrap" }}
-                  onClick={() => { setClearApiKey(true); setApiKeyInput(""); }}>
-                  Clear key
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        <SecretField label="API key" isSet={config?.analysis_llm_api_key_set} value={aiKey} onChange={setAiKey} />
+        <NumberField label="Longest answer, in tokens (Anthropic only)" value={draft.analysis_max_tokens}
+          onChange={(v) => setDraft({ ...draft, analysis_max_tokens: v })} />
       </div>
 
       <div style={{ marginTop: 16 }}>
@@ -344,11 +382,16 @@ function AgentsTab({ clientId }: { clientId: string }) {
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    Promise.all([adminApi.listCatalogAgents(), adminApi.getClientAgents(clientId)]).then(
-      ([cat, cli]) => {
-        setCatalog(cat);
+    Promise.all([
+      adminApi.listCatalogAgents(),
+      adminApi.getClientAgents(clientId),
+      adminApi.getConfig(clientId),
+    ]).then(
+      ([cat, cli, cfg]) => {
         setClientAgents(cli);
         const enabledSet = new Set(cli.filter((c) => c.enabled).map((c) => c.voice_agent_id));
+        setCatalog(cat.filter((a) =>
+          enabledSet.has(a.voice_agent_id) || inAccount(a.voice_account_id, cfg.voice_account_id)));
         setEnabled(enabledSet);
         const p: typeof pending = {};
         cli.forEach((c) => {
@@ -529,9 +572,12 @@ function PhoneNumbersTab({ clientId }: { clientId: string }) {
     Promise.all([
       adminApi.listPhoneNumberCatalog(),
       adminApi.getClientPhoneNumbers(clientId),
-    ]).then(([cat, cli]) => {
-      setCatalog(cat);
-      setAssigned(new Set(cli.map((e: ClientPhoneNumberEntry) => e.id)));
+      adminApi.getConfig(clientId),
+    ]).then(([cat, cli, cfg]) => {
+      const assignedSet = new Set(cli.map((e: ClientPhoneNumberEntry) => e.id));
+      setCatalog(cat.filter((n) =>
+        assignedSet.has(n.id) || inAccount(n.voice_account_id, cfg.voice_account_id)));
+      setAssigned(assignedSet);
     }).catch((e: unknown) => setError(e instanceof Error ? e.message : "Failed to load"));
   }, [clientId]);
 

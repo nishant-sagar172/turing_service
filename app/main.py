@@ -20,7 +20,6 @@ from fastapi import FastAPI
 
 from app import __version__
 from app.config import get_settings
-from app.core.voice_engine import VoiceEngineClient
 from app.db.locks import is_leader
 from app.db.session import dispose_engine, get_session_factory
 from app.errors import register_error_handlers
@@ -39,12 +38,14 @@ from app.routers import (
     workflows,
     webhooks,
 )
+from app.services import client_settings
 from app.services.agent_sync import sync_catalog
 from app.services.call_sync import (
     recover_unnotified_batches,
     recover_unnotified_calls,
     sync_open_single_calls,
 )
+from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing_service")
 
@@ -60,7 +61,7 @@ async def _sync_loop(app: FastAPI, interval_minutes: float) -> None:
             if not await is_leader(_BACKGROUND_LOCK):
                 continue
             async with get_session_factory()() as session:
-                result = await sync_catalog(session, app.state.voice_engine)
+                result = await sync_catalog(session, app.state.voice_engines)
                 await session.commit()
                 logger.info("Agent catalog sync: %s", result)
         except Exception:
@@ -77,7 +78,7 @@ async def _single_call_sync_loop(app: FastAPI, interval_minutes: float) -> None:
             settings = get_settings()
             async with get_session_factory()() as session:
                 finished = await sync_open_single_calls(
-                    session, app.state.voice_engine, settings
+                    session, app.state.voice_engines, settings
                 )
             # Separate session: durable backstop for terminal calls (single AND
             # batch) whose completion was lost to a restart or a failed delivery.
@@ -107,15 +108,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.database_url.split("@")[-1],
     )
 
-    app.state.voice_engine = VoiceEngineClient(
-        api_key=settings.voice_engine_api_key,
-        base_url=settings.voice_engine_base_url,
-        timeout=settings.voice_engine_timeout_seconds,
-        max_attempts=settings.voice_engine_max_attempts,
-        retry_delay=settings.voice_engine_retry_delay_seconds,
-        page_size=settings.voice_engine_page_size,
-        max_pages=settings.voice_engine_max_pages,
-    )
+    app.state.voice_engines = VoiceEngines(settings)
+    try:
+        await client_settings.refresh()
+    except Exception:
+        # Read again on the first request; /health/ready reports the database.
+        logger.exception("Client settings not read at startup")
 
     sync_task: asyncio.Task[None] | None = None
     if settings.agent_sync_interval_minutes > 0:
@@ -135,7 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             sync_task.cancel()
         if single_call_sync_task is not None:
             single_call_sync_task.cancel()
-        await app.state.voice_engine.aclose()
+        await app.state.voice_engines.aclose()
         await dispose_engine()
 
 

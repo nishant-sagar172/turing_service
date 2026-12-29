@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turing's database BEFORE deploying a new version: backup, then the migrations.
+# Turing's database BEFORE deploying a new version: backup, the migrations, each client's own settings.
 # The same script for an existing customer and a new one (an empty database). Read README.md first.
 #
 #   bash db_rollout/pre_db_cleanup.sh --customer batra --db turing_db --docker turing-prod-postgres
@@ -19,10 +19,7 @@ else
 fi
 
 begin_step "Migrations"
-if [ -n "$DOCKER" ]; then
-    note "building the migrations from this checkout (the first time takes a few minutes)"
-    docker build -q -t "$MIGRATE_IMAGE" "$REPO_DIR" > "$STEP_LOG" 2>&1 || fail_step
-fi
+build_image
 head="$(alembic_run heads 2>> "$STEP_LOG" | awk 'NF { print $1; exit }' | tr -d '\r')" || fail_step
 [ -n "$head" ] || fail_step "no migrations found"
 current="none"
@@ -62,6 +59,8 @@ else
     fi
     record "${answer:-NOT SET: no client has the ID $customer_id, so its Kalaam will be refused. Set it in the console}"
 fi
+
+client_keys_step
 
 # ── steps for a later rollout, to run before deploying, go here ──────────────
 

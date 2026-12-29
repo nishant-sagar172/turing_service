@@ -11,38 +11,50 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
-from app.db.models import AgentCatalog, ClientAgentConfig
+from app.db.models import AgentCatalog, ClientAgentConfig, ClientConfig
+from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.agent_sync")
 
 
 async def sync_catalog(
-    session: AsyncSession, client: VoiceEngineClient
-) -> dict[str, int]:
-    """Refresh ``agent_catalog`` from the voice engine."""
-    agents = await client.list_agents()
-    snapshots: dict[str, dict[str, Any]] = {}
-    for item in agents if isinstance(agents, list) else []:
-        if isinstance(item, dict) and item.get("id"):
-            item_d = cast(dict[str, Any], item)
-            snapshots[str(item_d["id"])] = item_d
+    session: AsyncSession, voice_engines: VoiceEngines
+) -> dict[str, Any]:
+    """Refresh ``agent_catalog`` from every client's voice-engine account."""
+    accounts = await voice_engines.read_accounts(session, VoiceEngineClient.list_agents)
+    if accounts.error is not None and not accounts.answers:
+        raise accounts.error
+    snapshots: dict[str, tuple[str, dict[str, Any]]] = {}
+    unanswered: set[str] = set()
+    for account_id, agents in accounts.answers:
+        found = {
+            str(item["id"]): (account_id, cast(dict[str, Any], item))
+            for item in (agents if isinstance(agents, list) else [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        if not found:
+            # Taking this as "every agent is gone" would block the clients' campaigns.
+            logger.warning("Voice engine returned no agents for %s", account_id)
+            unanswered.add(account_id)
+        snapshots.update(found)
     if not snapshots:
-        # Taking this as "every agent is gone" would block every client's campaigns.
-        logger.warning("Voice engine returned no agents; catalog left as it is")
-        return {"synced": 0, "removed": 0}
+        return {"synced": 0, "removed": 0, "not_read": accounts.not_read}
+    read_ids = {account_id for account_id, _ in accounts.answers} - unanswered
+    all_read = not accounts.not_read and not unanswered
 
     now = datetime.now(timezone.utc)
     result = await session.execute(select(AgentCatalog))
     rows = {row.voice_agent_id: row for row in result.scalars().all()}
-    for voice_agent_id, snapshot in snapshots.items():
+    for voice_agent_id, (account_id, snapshot) in snapshots.items():
         row = rows.get(voice_agent_id)
         if row is None:
             row = AgentCatalog(voice_agent_id=voice_agent_id)
             session.add(row)
+        row.voice_account_id = account_id
         row.agent_name = snapshot.get("agent_name")
         row.agent_status = snapshot.get("agent_status")
         row.is_present = True
@@ -50,7 +62,9 @@ async def sync_catalog(
     removed = [
         row
         for voice_agent_id, row in rows.items()
-        if row.is_present and voice_agent_id not in snapshots
+        if row.is_present
+        and voice_agent_id not in snapshots
+        and (all_read or row.voice_account_id in read_ids)
     ]
     for row in removed:
         row.is_present = False
@@ -61,11 +75,15 @@ async def sync_catalog(
     await session.flush()
     await session.execute(
         update(AgentCatalog)
-        .where(AgentCatalog.is_present.is_(True))
+        .where(AgentCatalog.voice_agent_id.in_(snapshots))
         .values(last_synced_at=now)
         .execution_options(synchronize_session=False)
     )
-    return {"synced": len(snapshots), "removed": len(removed)}
+    return {
+        "synced": len(snapshots),
+        "removed": len(removed),
+        "not_read": accounts.not_read,
+    }
 
 
 async def list_client_agents(
@@ -177,13 +195,20 @@ async def list_client_agent_config(
 
 
 async def unknown_agent_ids(
-    session: AsyncSession, voice_agent_ids: list[str]
+    session: AsyncSession, client_id: uuid.UUID, voice_agent_ids: list[str]
 ) -> list[str]:
-    """Return which ids in ``voice_agent_ids`` are absent or missing from the catalog."""
+    """Which of these are not in the catalog, or are in another voice-engine account."""
     if not voice_agent_ids:
         return []
     result = await session.execute(
-        select(AgentCatalog.voice_agent_id).where(
+        select(AgentCatalog.voice_agent_id)
+        .join(ClientConfig, ClientConfig.client_id == client_id)
+        .where(
+            or_(
+                AgentCatalog.voice_account_id.is_(None),
+                ClientConfig.voice_account_id.is_(None),
+                AgentCatalog.voice_account_id == ClientConfig.voice_account_id,
+            ),
             AgentCatalog.voice_agent_id.in_(voice_agent_ids),
             AgentCatalog.is_present.is_(True),
         )

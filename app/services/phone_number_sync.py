@@ -11,41 +11,52 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
-from app.db.models import ClientPhoneNumber, PhoneNumberCatalog
+from app.db.models import ClientConfig, ClientPhoneNumber, PhoneNumberCatalog
+from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.phone_number_sync")
 
 
 async def sync_catalog(
-    session: AsyncSession, client: VoiceEngineClient
-) -> dict[str, int]:
-    """Refresh ``phone_number_catalog`` from the voice engine."""
-    numbers = await client.list_phone_numbers()
-    snapshots: dict[str, dict[str, Any]] = {}
-    for item in numbers if isinstance(numbers, list) else []:
-        if not isinstance(item, dict):
-            continue
-        item_d = cast(dict[str, Any], item)
-        number = str(item_d.get("phone_number") or "").strip()
-        if number:
-            snapshots[number] = item_d
+    session: AsyncSession, voice_engines: VoiceEngines
+) -> dict[str, Any]:
+    """Refresh ``phone_number_catalog`` from every client's voice-engine account."""
+    accounts = await voice_engines.read_accounts(
+        session, VoiceEngineClient.list_phone_numbers
+    )
+    if accounts.error is not None and not accounts.answers:
+        raise accounts.error
+    snapshots: dict[str, tuple[str, dict[str, Any]]] = {}
+    unanswered: set[str] = set()
+    for account_id, numbers in accounts.answers:
+        found = {
+            str(item["phone_number"]).strip(): (account_id, cast(dict[str, Any], item))
+            for item in (numbers if isinstance(numbers, list) else [])
+            if isinstance(item, dict) and str(item.get("phone_number") or "").strip()
+        }
+        if not found:
+            # Taking this as "every number is gone" would hide the clients' numbers.
+            logger.warning("Voice engine returned no phone numbers for %s", account_id)
+            unanswered.add(account_id)
+        snapshots.update(found)
     if not snapshots:
-        # Taking this as "every number is gone" would hide every client's numbers.
-        logger.warning("Voice engine returned no phone numbers; catalog left as it is")
-        return {"synced": 0, "removed": 0}
+        return {"synced": 0, "removed": 0, "not_read": accounts.not_read}
+    read_ids = {account_id for account_id, _ in accounts.answers} - unanswered
+    all_read = not accounts.not_read and not unanswered
 
     now = datetime.now(timezone.utc)
     result = await session.execute(select(PhoneNumberCatalog))
     rows = {row.phone_number: row for row in result.scalars().all()}
-    for number, snapshot in snapshots.items():
+    for number, (account_id, snapshot) in snapshots.items():
         row = rows.get(number)
         if row is None:
             row = PhoneNumberCatalog(phone_number=number)
             session.add(row)
+        row.voice_account_id = account_id
         renewal_at = snapshot.get("renewal_at")
         row.telephony_provider = snapshot.get("telephony_provider")
         row.rented = snapshot.get("rented")
@@ -55,7 +66,9 @@ async def sync_catalog(
     removed = [
         row
         for number, row in rows.items()
-        if row.is_present and number not in snapshots
+        if row.is_present
+        and number not in snapshots
+        and (all_read or row.voice_account_id in read_ids)
     ]
     for row in removed:
         row.is_present = False
@@ -66,11 +79,15 @@ async def sync_catalog(
     await session.flush()
     await session.execute(
         update(PhoneNumberCatalog)
-        .where(PhoneNumberCatalog.is_present.is_(True))
+        .where(PhoneNumberCatalog.phone_number.in_(snapshots))
         .values(last_synced_at=now)
         .execution_options(synchronize_session=False)
     )
-    return {"synced": len(snapshots), "removed": len(removed)}
+    return {
+        "synced": len(snapshots),
+        "removed": len(removed),
+        "not_read": accounts.not_read,
+    }
 
 
 async def list_catalog(session: AsyncSession) -> list[PhoneNumberCatalog]:
@@ -128,12 +145,22 @@ async def set_client_phone_numbers(
 
 
 async def unknown_phone_number_ids(
-    session: AsyncSession, phone_number_ids: list[uuid.UUID]
+    session: AsyncSession, client_id: uuid.UUID, phone_number_ids: list[uuid.UUID]
 ) -> list[uuid.UUID]:
+    """Which of these are not in the catalog, or are in another voice-engine account."""
     if not phone_number_ids:
         return []
     result = await session.execute(
-        select(PhoneNumberCatalog.id).where(PhoneNumberCatalog.id.in_(phone_number_ids))
+        select(PhoneNumberCatalog.id)
+        .join(ClientConfig, ClientConfig.client_id == client_id)
+        .where(
+            PhoneNumberCatalog.id.in_(phone_number_ids),
+            or_(
+                PhoneNumberCatalog.voice_account_id.is_(None),
+                ClientConfig.voice_account_id.is_(None),
+                PhoneNumberCatalog.voice_account_id == ClientConfig.voice_account_id,
+            ),
+        )
     )
     known = {row for (row,) in result.all()}
     return [pid for pid in phone_number_ids if pid not in known]

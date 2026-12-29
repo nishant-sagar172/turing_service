@@ -14,7 +14,7 @@ from app.auth import TenantContext
 from app.config import Settings, get_settings
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.core.csv_utils import CONTACT_COLUMN, recipients_to_csv
-from app.db.models import Batch
+from app.db.models import Batch, ClientConfig
 from app.db.session import get_session
 from app.dependencies import get_center_id, get_current_tenant, get_voice_engine
 from app.schemas.batches import (
@@ -27,14 +27,13 @@ from app.schemas.batches import (
 )
 from app.schemas.calls import ExecutionResponse, RetryConfig
 from app.schemas.ids import LINK_FIELDS
-from app.services import agent_sync
+from app.services import agent_sync, client_settings
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import notify_batch_status
 from app.services.store import (
     get_batch_by_voice_id,
     record_batch,
 )
-from app.services.tenants import get_config
 from app.services.variables import check, resolve_variables
 
 router = APIRouter(prefix="/batches", tags=["batches"])
@@ -52,20 +51,12 @@ def _encode_retry_config(retry_config: RetryConfig | None) -> str | None:
     return json.dumps(retry_config.model_dump(exclude_none=True))
 
 
-async def _resolve_from_numbers(
-    session: AsyncSession,
-    tenant: TenantContext,
-    settings: Settings,
-    requested: list[str] | None,
+def _resolve_from_numbers(
+    config: ClientConfig, requested: list[str] | None
 ) -> list[str] | None:
     if requested is not None:
         return requested
-    config = await get_config(session, tenant.client_id)
-    if config and config.default_from_number:
-        return [config.default_from_number]
-    if settings.voice_default_from_number:
-        return [settings.voice_default_from_number]
-    return None
+    return [config.default_from_number] if config.default_from_number else None
 
 
 async def _get_batch_or_404(
@@ -105,8 +96,9 @@ async def create_batch(
 ) -> CreateBatchResponse:
     await _require_agent_enabled(session, tenant, body.agent_id)
 
+    config = await client_settings.get(tenant.client_id)
     warnings: list[str] = []
-    do_validate = settings.validate_agent_variables if validate is None else validate
+    do_validate = config.validate_agent_variables if validate is None else validate
     if do_validate:
         contract = await resolve_variables(
             voice_engine,
@@ -140,9 +132,7 @@ async def create_batch(
             for name in sorted(extra_seen)
         ]
 
-    from_numbers = await _resolve_from_numbers(
-        session, tenant, settings, body.from_phone_numbers
-    )
+    from_numbers = _resolve_from_numbers(config, body.from_phone_numbers)
     csv_bytes = recipients_to_csv(body.recipients)
     retry_field = _encode_retry_config(body.retry_config)
     webhook_url = body.webhook_url or _default_webhook_url(settings)

@@ -1,4 +1,7 @@
-"""Application configuration, loaded from environment / .env via pydantic-settings."""
+"""The server's own settings, loaded from environment / .env via pydantic-settings.
+
+What belongs to one client, its keys included, is in client_config.
+"""
 
 from functools import lru_cache
 
@@ -27,31 +30,13 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8005
 
-    voice_engine_api_key: str = Field(
-        ..., description="Voice engine API key (Bearer token)."
-    )
     voice_engine_base_url: str = Field(default="https://api.bolna.ai")
-    voice_engine_timeout_seconds: float = Field(default=30.0)
-    voice_engine_max_attempts: int = Field(
-        default=3, ge=1, description="Tries of a read the voice engine did not answer."
-    )
-    voice_engine_retry_delay_seconds: float = Field(
-        default=0.5, description="Wait before the second try; doubles after each."
-    )
     voice_engine_page_size: int = Field(
         default=1000, ge=1, le=1000, description="Calls read per page of a batch."
     )
     voice_engine_max_pages: int = Field(
         default=100, ge=1, description="Pages read of one batch."
     )
-    voice_default_from_number: str | None = Field(
-        default=None,
-        description="Default caller-ID (E.164) used for calls/batches when the "
-        "request does not specify one and the client has no configured "
-        "default_from_number. Should be one of the account's owned numbers "
-        "(see GET /v1/phone-numbers).",
-    )
-
     database_url: str = Field(
         default="postgresql+asyncpg://turing:turing@localhost:5433/turing_db",
         description="Async SQLAlchemy URL for turing's own Postgres.",
@@ -73,12 +58,6 @@ class Settings(BaseSettings):
         default="",
         description="Comma-separated source IPs allowed to call /webhooks/voice "
         "(Bolna publishes 13.203.39.153). Empty disables the check (dev).",
-    )
-
-    validate_agent_variables: bool = Field(
-        default=True,
-        description="When true, calls/batches are rejected (422) if a variable "
-        "the agent's prompt requires is missing. Can be overridden per request.",
     )
 
     agent_sync_interval_minutes: float = Field(
@@ -118,20 +97,11 @@ class Settings(BaseSettings):
         ge=1,
         description="Calls saved in one database statement.",
     )
-    # ── LLM analysis layer (the provider and model are per client) ─────────────
-    anthropic_api_key: str | None = Field(
-        default=None,
-        description="Anthropic API key for clients whose calls Anthropic analyses.",
-    )
-    openai_api_key: str | None = Field(
-        default=None,
-        description="OpenAI API key for clients whose calls OpenAI analyses.",
-    )
-    encryption_key: str | None = Field(
-        default=None,
-        description="Fernet key (base64, 32 bytes) used to encrypt per-client LLM API keys "
-        'stored in client_config. Generate with: python -c "from cryptography.fernet import '
-        'Fernet; print(Fernet.generate_key().decode())"',
+    encryption_key: str = Field(
+        ...,
+        description="Fernet key (base64, 32 bytes) that encrypts the clients' own keys "
+        'and secrets in client_config. Generate with: python -c "from cryptography.fernet '
+        'import Fernet; print(Fernet.generate_key().decode())"',
     )
 
     @property

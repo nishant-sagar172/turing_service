@@ -11,7 +11,7 @@ parse_args "$@"
 setup
 confirm_database
 
-column_exists client_config analysis_max_attempts || die "pre_db_cleanup.sh has not been run on $DB: run it and deploy first"
+column_exists client_config voice_engine_api_key_enc || die "pre_db_cleanup.sh has not been run on $DB: run it and deploy first"
 
 # ── 2026-12-28: data nothing uses ─────────────────────────────────────────
 
@@ -36,7 +36,16 @@ else
                        WHERE s.analysis_llm_provider IS NULL OR s.analysis_llm_model IS NULL")" != 0 ]; then
         load_ai_model
     fi
-    run_sql_step 2026-12-28_customer_settings_complete.sql -v provider="${LLM_PROVIDER:-openai}" -v model="${LLM_MODEL:-gpt-5.6-luna}"
+    run_sql_step 2026-12-28_customer_settings_complete.sql -v provider="${LLM_PROVIDER:-openai}" -v model="${LLM_MODEL:-}"
+fi
+
+client_keys_step
+
+begin_step "Plain webhook secrets removed"
+if ! column_exists client_config webhook_secret; then
+    record "already done"
+else
+    run_sql_step 2026-12-28_plain_webhook_secret_dropped.sql
 fi
 
 begin_step "Extra prompt text column removed"

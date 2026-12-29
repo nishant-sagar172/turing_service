@@ -8,16 +8,17 @@ already established, so handlers get a typed tenant without re-deriving it.
 import uuid
 from typing import cast
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 
 from app.auth import TenantContext
 from app.core.voice_engine import VoiceEngineClient
 from app.schemas.ids import parse_id
+from app.services.voice_engines import VoiceEngines
 
 
-def get_voice_engine(request: Request) -> VoiceEngineClient:
-    """Return the process-wide voice-engine client created during app startup."""
-    return cast(VoiceEngineClient, request.app.state.voice_engine)
+def get_voice_engines(request: Request) -> VoiceEngines:
+    """Return every client's voice engine, created during app startup."""
+    return cast(VoiceEngines, request.app.state.voice_engines)
 
 
 def get_current_tenant(request: Request) -> TenantContext:
@@ -36,6 +37,14 @@ def get_current_tenant(request: Request) -> TenantContext:
             },
         )
     return cast(TenantContext, tenant)
+
+
+async def get_voice_engine(
+    tenant: TenantContext = Depends(get_current_tenant),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
+) -> VoiceEngineClient:
+    """Return the voice engine of the client making the request."""
+    return await voice_engines.for_client(tenant.client_id)
 
 
 def get_center_id(request: Request) -> uuid.UUID:

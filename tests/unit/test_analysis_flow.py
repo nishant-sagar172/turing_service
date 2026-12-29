@@ -7,11 +7,10 @@ from __future__ import annotations
 import json
 import types
 import uuid
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
-from app.config import Settings
 from app.db.models import Call, CallAnalysis, ClientConfig
 from app.services import analysis as analysis_service
 from app.services import analysis_prompt
@@ -86,20 +85,18 @@ def _config(provider: str) -> ClientConfig:
     return ClientConfig(
         analysis_llm_provider=provider,
         analysis_llm_model="the-client's-model",
+        analysis_llm_api_key_enc="the-client's-key",
+        analysis_max_tokens=1500,
         analysis_max_attempts=3,
         analysis_retry_delay_seconds=0,
         default_workflow_code="opd",
     )
 
 
-def _settings() -> Settings:
-    return cast(
-        Settings,
-        types.SimpleNamespace(
-            anthropic_api_key="test-anthropic-key",
-            openai_api_key="test-openai-key",
-            encryption_key=None,
-        ),
+@pytest.fixture(autouse=True)
+def _own_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        analysis_service.client_settings, "decrypt", lambda stored, _key: stored
     )
 
 
@@ -167,7 +164,6 @@ async def test_anthropic_flow_persists_analysis_and_reaches_the_webhook(
     analysis = await analysis_service.analyze_call(
         session,  # type: ignore[arg-type]
         call,
-        _settings(),
         _config("anthropic"),
     )
 
@@ -181,6 +177,7 @@ async def test_anthropic_flow_persists_analysis_and_reaches_the_webhook(
     assert analysis.urgency == "low"
     assert analysis.model_used == "anthropic/the-client's-model"
     assert messages.sent["model"] == "the-client's-model"
+    assert messages.sent["max_tokens"] == 1500
 
     payload = build_outcome(call, None, analysis, customer_id="hospital")
 
@@ -204,7 +201,6 @@ async def test_openai_flow_sends_strict_schema_in_reason_first_order(
     analysis = await analysis_service.analyze_call(
         _FakeSession(),  # type: ignore[arg-type]
         call,
-        _settings(),
         _config("openai"),
     )
 
@@ -230,7 +226,6 @@ async def test_unknown_outcome_fails_safe_to_escalation(
     analysis = await analysis_service.analyze_call(
         _FakeSession(),  # type: ignore[arg-type]
         _call(),
-        _settings(),
         _config("anthropic"),
     )
 
@@ -248,7 +243,6 @@ async def test_truncated_anthropic_response_records_no_analysis(
     analysis = await analysis_service.analyze_call(
         session,  # type: ignore[arg-type]
         _call(),
-        _settings(),
         _config("anthropic"),
     )
 

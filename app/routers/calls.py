@@ -25,11 +25,11 @@ from app.schemas.analysis import (
     CallListItem,
     CallListResponse,
 )
+from app.services import client_settings
 from app.services.analysis import analyze_call
 from app.services.dispositions import legacy_outcome_filter_values
 from app.services.call_sync import complete_call, sync_execution
 from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
-from app.services.tenants import get_or_create_config
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -215,7 +215,6 @@ async def analyze_call_endpoint(
     execution_id: str,
     tenant: TenantContext = Depends(get_current_tenant),
     session: AsyncSession = Depends(get_session),
-    settings: Settings = Depends(get_settings),
 ) -> CallAnalysisResult:
     """Trigger or re-run LLM analysis on a call. Runs synchronously and returns the result."""
     call = await get_call_by_voice_id(session, tenant.client_id, execution_id)
@@ -237,8 +236,8 @@ async def analyze_call_endpoint(
             },
         )
 
-    client_config = await get_or_create_config(session, tenant.client_id)
-    analysis = await analyze_call(session, call, settings, client_config)
+    client_config = await client_settings.get(tenant.client_id)
+    analysis = await analyze_call(session, call, client_config)
     if analysis is None:
         raise HTTPException(
             status_code=503,

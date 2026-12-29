@@ -26,7 +26,7 @@ on `voice_call_id`. While the LLM is down, results wait up to 24 hours (`analysi
 python -m venv .venv
 .venv\Scripts\activate                # bash: source .venv/Scripts/activate
 pip install -r requirements-dev.txt
-cp .env.example .env                  # set VOICE_ENGINE_API_KEY and ADMIN_API_KEY
+cp .env.example .env                  # set ADMIN_API_KEY and ENCRYPTION_KEY
 docker compose up -d postgres         # host port 5433
 alembic upgrade head
 uvicorn app.main:app --port 8005 --reload
@@ -45,19 +45,13 @@ database, below.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VOICE_ENGINE_API_KEY` | required | Bolna API key |
 | `ADMIN_API_KEY` | required | Key for `/v1/admin/*`, used by the console |
+| `ENCRYPTION_KEY` | required | Encrypts each hospital's keys and webhook secret. Changing it makes the stored ones unreadable |
 | `DATABASE_URL` | local Postgres on 5433 | Turing's own database |
 | `VOICE_ENGINE_BASE_URL` | `https://api.bolna.ai` | Bolna address |
-| `VOICE_ENGINE_TIMEOUT_SECONDS` | `30` | Timeout for Bolna requests |
-| `VOICE_ENGINE_MAX_ATTEMPTS`, `VOICE_ENGINE_RETRY_DELAY_SECONDS` | `3`, `0.5` | Tries of a Bolna read, and the wait before the second (doubles after each) |
 | `VOICE_ENGINE_PAGE_SIZE`, `VOICE_ENGINE_MAX_PAGES` | `1000`, `100` | Reading a campaign's calls from Bolna |
-| `VOICE_DEFAULT_FROM_NUMBER` | unset | Caller number when neither the request nor the client has one |
 | `TURING_PUBLIC_URL` | unset | Turing's public address, given to Bolna for its webhooks |
 | `VOICE_WEBHOOK_ALLOWED_IPS` | empty | Addresses allowed to call `/webhooks/voice` (Bolna: `13.203.39.153`). Empty allows everyone |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | unset | Keys for clients without their own |
-| `ENCRYPTION_KEY` | unset | Encrypts clients' own LLM keys |
-| `VALIDATE_AGENT_VARIABLES` | `true` | Reject calls missing a prompt variable |
 | `AGENT_SYNC_INTERVAL_MINUTES` | `15` | Refresh agents and numbers from Bolna. `0` turns it off |
 | `SINGLE_CALL_SYNC_INTERVAL_MINUTES` | `5` | Check open single calls and retry unsent results. `0` turns it off |
 | `COMPLETION_CONCURRENCY` | `5` | Calls classified and sent at the same time |
@@ -67,14 +61,23 @@ database, below.
 | `API_KEY_CACHE_TTL_SECONDS` | `60` | How long a revoked key can still work |
 
 To add a hospital, create and approve it in the console; approving shows its first API key once. Its webhook
-address and secret, caller number, agents, numbers and LLM choice are set there too, not here.
+address, Bolna and LLM keys, caller number, agents and numbers are set there too, not here. Sync the agents
+after saving its Bolna key: hospitals can share one Bolna account or have their own.
 
 **Each hospital's settings** are its row in `client_config`, changed with
-`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and used from its next call. Turing
+`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and kept in memory: a change is used within 5 seconds. Turing
 does not check that a number is sensible.
 
 | Setting | Starts as | Purpose |
 |---|---|---|
+| `voice_engine_api_key` | none, required | Its Bolna API key. Write-only, as are the other two keys: the answer only says whether each is set |
+| `voice_engine_timeout_seconds` | `30` | Timeout for Bolna requests |
+| `voice_engine_max_attempts`, `voice_engine_retry_delay_seconds` | `3`, `0.5` | Tries of a Bolna read, and the wait before the second (doubles after each) |
+| `default_from_number` | none | Caller number when the request has none |
+| `validate_agent_variables` | `true` | Reject calls missing a prompt variable |
+| `webhook_url`, `webhook_secret` | none | Where results go, and what signs them |
+| `analysis_llm_api_key` | none, required | The LLM's API key. Another provider needs its own |
+| `analysis_max_tokens` | `2048` | Longest answer allowed from Anthropic; a cut-off one leaves the call without an outcome |
 | `analysis_llm_provider`, `analysis_llm_model` | `openai`, `gpt-5.6-luna` | The LLM that classifies its calls |
 | `analysis_max_attempts`, `analysis_retry_delay_seconds` | `3`, `1` | Tries when the LLM fails, and the wait before the second (doubles after each) |
 | `analysis_hold_hours` | `24` | How long a result waits for an LLM that is down |

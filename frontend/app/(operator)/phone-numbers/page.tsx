@@ -45,7 +45,7 @@ export default function PhoneNumbersPage() {
         </button>
       </div>
       <p className="subtitle">
-        All numbers on the voice engine account. Sync to refresh, then assign numbers to clients from their detail page.
+        All numbers on the clients&apos; voice engine accounts. Sync to refresh, then assign numbers to clients from their detail page.
       </p>
 
       {error && <div className="error-box">{error}</div>}
@@ -62,6 +62,12 @@ export default function PhoneNumbersPage() {
           animation: "page-in 0.25s var(--ease-glass)",
         }}>
           ✓ Sync complete — {syncResult.synced} synced, {syncResult.removed} removed.
+        </div>
+      )}
+
+      {syncResult && syncResult.not_read.length > 0 && (
+        <div className="error-box">
+          Not synced: {syncResult.not_read.join(", ")}. Check the voice engine API key in the client&apos;s config.
         </div>
       )}
 

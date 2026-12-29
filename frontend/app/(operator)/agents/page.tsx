@@ -44,7 +44,7 @@ export default function AgentsPage() {
           {syncing ? <><span className="spinner" />Syncing…</> : "↻ Sync now"}
         </button>
       </div>
-      <p className="subtitle">All agents from the voice engine. Sync to detect additions, removals, and drift.</p>
+      <p className="subtitle">All agents on the clients&apos; voice engine accounts. Sync to detect additions, removals, and drift.</p>
 
       {error && <div className="error-box">{error}</div>}
 
@@ -60,6 +60,12 @@ export default function AgentsPage() {
           animation: "page-in 0.25s var(--ease-glass)",
         }}>
           ✓ Sync complete — {syncResult.synced} synced, {syncResult.removed} removed.
+        </div>
+      )}
+
+      {syncResult && syncResult.not_read.length > 0 && (
+        <div className="error-box">
+          Not synced: {syncResult.not_read.join(", ")}. Check the voice engine API key in the client&apos;s config.
         </div>
       )}
 

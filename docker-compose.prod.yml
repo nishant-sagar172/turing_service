@@ -46,7 +46,7 @@ services:
       postgres: { condition: service_healthy }
     environment:
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD}@postgres:5432/${TURING_PG_DB:-turing_db}"
-      VOICE_ENGINE_API_KEY: ${VOICE_ENGINE_API_KEY:-placeholder}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-placeholder}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-placeholder}
     networks:
       - turing-prod
@@ -66,20 +66,13 @@ services:
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD}@postgres:5432/${TURING_PG_DB:-turing_db}"
       # Auth
       ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env.prod}
+      # Encrypts each client's own keys, which are in the database
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env.prod}
       # Voice engine
-      VOICE_ENGINE_API_KEY: ${VOICE_ENGINE_API_KEY:?Set VOICE_ENGINE_API_KEY in .env.prod}
       VOICE_ENGINE_BASE_URL: ${VOICE_ENGINE_BASE_URL:-https://api.bolna.ai}
-      VOICE_ENGINE_TIMEOUT_SECONDS: ${VOICE_ENGINE_TIMEOUT_SECONDS:-30}
-      VOICE_DEFAULT_FROM_NUMBER: ${VOICE_DEFAULT_FROM_NUMBER:-}
       # Webhooks
       TURING_PUBLIC_URL: ${TURING_PUBLIC_URL:-}
       VOICE_WEBHOOK_ALLOWED_IPS: ${VOICE_WEBHOOK_ALLOWED_IPS:-}
-      # LLM (call analysis)
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
-      LLM_MODEL: ${LLM_MODEL:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       # Runtime
       ENVIRONMENT: production
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

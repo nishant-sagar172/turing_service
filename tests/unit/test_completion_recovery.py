@@ -8,9 +8,15 @@ from typing import Any, cast
 
 import pytest
 
-from app.config import Settings
 from app.db.models import Call, ClientConfig
-from app.services import agent_sync, analysis, call_sync, phone_number_sync
+from app.services import (
+    agent_sync,
+    analysis,
+    call_sync,
+    client_settings,
+    phone_number_sync,
+)
+from app.services.voice_engines import AccountItems, AccountsRead
 
 
 class _ApiError(Exception):
@@ -31,15 +37,16 @@ def _classify_with_error(
         raise _ApiError(status_code)
 
     monkeypatch.setattr(analysis, "_call_openai", _fail)
-    settings = types.SimpleNamespace(openai_api_key="k", encryption_key=None)
+    monkeypatch.setattr(client_settings, "decrypt", lambda stored, _key: stored)
     config = ClientConfig(
         analysis_llm_provider="openai",
         analysis_llm_model="gpt-5.6-luna",
+        analysis_llm_api_key_enc="k",
         analysis_max_attempts=attempts,
         analysis_retry_delay_seconds=0,
     )
     call = Call(id=uuid.uuid4(), status="completed", transcript="hello")
-    return analysis.classify_transcript(call, "opd", cast(Settings, settings), config)
+    return analysis.classify_transcript(call, "opd", config)
 
 
 @pytest.mark.asyncio
@@ -92,13 +99,11 @@ async def test_failing_clients_are_left_after_their_own_limit_and_others_are_sen
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [{"message": "try later"}, [], [None], None])
 async def test_an_odd_catalog_reply_changes_nothing(reply: Any) -> None:
-    async def _reply() -> Any:
-        return reply
+    async def _read(*_args: Any) -> AccountsRead:
+        return AccountsRead([AccountItems("account", reply)], [], None)
 
-    engine = cast(
-        Any, types.SimpleNamespace(list_agents=_reply, list_phone_numbers=_reply)
-    )
+    engines = cast(Any, types.SimpleNamespace(read_accounts=_read))
     unused_session = cast(Any, None)
-    nothing = {"synced": 0, "removed": 0}
-    assert await agent_sync.sync_catalog(unused_session, engine) == nothing
-    assert await phone_number_sync.sync_catalog(unused_session, engine) == nothing
+    nothing = {"synced": 0, "removed": 0, "not_read": []}
+    assert await agent_sync.sync_catalog(unused_session, engines) == nothing
+    assert await phone_number_sync.sync_catalog(unused_session, engines) == nothing

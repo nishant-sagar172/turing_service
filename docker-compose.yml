@@ -36,15 +36,10 @@ services:
     environment:
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD:-turing}@postgres:5432/${TURING_PG_DB:-turing_db}"
       ADMIN_API_KEY: ${ADMIN_API_KEY:-change-me-admin-key}
-      VOICE_ENGINE_API_KEY: ${VOICE_ENGINE_API_KEY}
       VOICE_ENGINE_BASE_URL: ${VOICE_ENGINE_BASE_URL:-https://api.bolna.ai}
-      VOICE_ENGINE_TIMEOUT_SECONDS: ${VOICE_ENGINE_TIMEOUT_SECONDS:-30}
-      VOICE_DEFAULT_FROM_NUMBER: ${VOICE_DEFAULT_FROM_NUMBER:-}
       TURING_PUBLIC_URL: ${TURING_PUBLIC_URL:-}
       VOICE_WEBHOOK_ALLOWED_IPS: ${VOICE_WEBHOOK_ALLOWED_IPS:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
@@ -92,7 +87,7 @@ services:
       postgres: { condition: service_healthy }
     environment:
       DATABASE_URL: "postgresql+asyncpg://${TURING_PG_USER:-turing}:${TURING_PG_PASSWORD:-turing}@postgres:5432/${TURING_PG_DB:-turing_db}"
-      VOICE_ENGINE_API_KEY: ${VOICE_ENGINE_API_KEY:-placeholder}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-placeholder}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-placeholder}
     command: ["alembic", "upgrade", "head"]
 

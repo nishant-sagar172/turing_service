@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.call_status import BATCH_TERMINAL_STATUSES, normalize_batch_status
 from app.config import Settings, get_settings
 from app.db.session import get_session
-from app.dependencies import get_voice_engine
+from app.dependencies import get_voice_engines
 from app.services.batch_sync import sync_batch_executions
 from app.services.call_sync import complete_call, notify_batch_status, sync_execution
 from app.services.store import get_batch_by_voice_id_global
@@ -67,7 +67,7 @@ async def _handle_batch_webhook(
 
     synced = 0
     if status in BATCH_TERMINAL_STATUSES:
-        voice_engine = get_voice_engine(request)
+        voice_engine = await get_voice_engines(request).for_client(batch.client_id)
         items = await sync_batch_executions(
             session, voice_engine, batch, background_tasks, settings
         )

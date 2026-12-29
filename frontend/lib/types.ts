@@ -90,16 +90,27 @@ export interface ClientConfig {
   default_from_number?: string | null;
   webhook_url?: string | null;
   webhook_secret_set?: boolean;
+  webhook_secret?: string | null;
+  validate_agent_variables?: boolean;
+  voice_engine_api_key_set?: boolean;
+  voice_engine_api_key?: string;
+  /** The voice engine account its key belongs to, known after a sync. */
+  voice_account_id?: string | null;
+  voice_engine_timeout_seconds?: number;
+  voice_engine_max_attempts?: number;
+  voice_engine_retry_delay_seconds?: number;
   analysis_llm_provider?: string | null;
   analysis_llm_model?: string | null;
   analysis_llm_api_key_set?: boolean;
-  analysis_llm_api_key?: string | null;
+  analysis_llm_api_key?: string;
+  analysis_max_tokens?: number;
   /** Fallback workflow for batches that do not set one, and for single calls. */
   default_workflow_code?: string | null;
 }
 
 export interface CatalogAgent {
   voice_agent_id: string;
+  voice_account_id?: string | null;
   agent_name?: string | null;
   agent_status?: string | null;
   is_present: boolean;
@@ -117,6 +128,7 @@ export interface ClientAgent {
 
 export interface PhoneNumberCatalogEntry {
   id: string;
+  voice_account_id?: string | null;
   phone_number: string;
   telephony_provider?: string | null;
   rented?: boolean | null;
@@ -136,6 +148,8 @@ export interface ClientPhoneNumberEntry {
 export interface PhoneNumberSyncResult {
   synced: number;
   removed: number;
+  /** Customer IDs whose voice engine account gave no answer. */
+  not_read: string[];
 }
 
 export interface ApproveResult {
@@ -147,6 +161,8 @@ export interface ApproveResult {
 export interface SyncResult {
   synced: number;
   removed: number;
+  /** Customer IDs whose voice engine account gave no answer. */
+  not_read: string[];
 }
 
 export interface ClientBatchSummary {

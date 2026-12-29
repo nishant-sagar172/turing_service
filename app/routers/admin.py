@@ -17,6 +17,7 @@ import logging
 import math
 import uuid
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.core.encryption import EncryptionError, encrypt
-from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
+from app.core.voice_engine import VoiceEngineError
 from app.db.models import (
     Batch,
     Call,
@@ -34,7 +35,7 @@ from app.db.models import (
     ClientConfig,
 )
 from app.db.session import get_session
-from app.dependencies import get_voice_engine
+from app.dependencies import get_voice_engines
 from app.schemas.admin import (
     AgentConfigUpdate,
     ApproveResponse,
@@ -74,6 +75,7 @@ from app.schemas.common import VoiceEngineStatusResponse
 from app.services import (
     agent_sync,
     analytics as analytics_svc,
+    client_settings,
     phone_number_sync,
     tenants,
 )
@@ -81,6 +83,7 @@ from app.services.analysis import analyze_call as _analyze_call
 from app.services.call_placement import place_call
 from app.services.store import CALL_LIST_OPTIONS, get_call_by_voice_id
 from app.services.variables import resolve_variables
+from app.services.voice_engines import VoiceEngines
 
 log = logging.getLogger("turing.admin")
 
@@ -280,7 +283,8 @@ def _config_response(config: ClientConfig) -> ClientConfigResponse:
             for name in ClientConfigResponse.model_fields
             if not name.endswith("_set")
         },
-        webhook_secret_set=bool(config.webhook_secret),
+        webhook_secret_set=bool(config.webhook_secret_enc),
+        voice_engine_api_key_set=bool(config.voice_engine_api_key_enc),
         analysis_llm_api_key_set=bool(config.analysis_llm_api_key_enc),
     )
 
@@ -304,38 +308,39 @@ async def update_config(
 ) -> ClientConfigResponse:
     await _get_client_or_404(session, client_id)
 
-    # Separate the write-only API key from the rest — it needs encryption before storage.
     fields = body.model_dump(exclude_unset=True)
-    # Test membership before popping: `pop(..., None)` cannot distinguish "field
-    # omitted" from "explicitly sent as null", and this endpoint documents that
-    # an explicit null clears the column (as it does for every other field).
-    api_key_supplied = "analysis_llm_api_key" in fields
-    raw_api_key: str | None = fields.pop("analysis_llm_api_key", None)
-
-    if api_key_supplied:
-        if not settings.encryption_key:
+    if "analysis_llm_provider" in fields and "analysis_llm_api_key" not in fields:
+        current = await tenants.get_or_create_config(session, client_id)
+        if (
+            fields["analysis_llm_provider"] != current.analysis_llm_provider
+            and current.analysis_llm_api_key_enc
+        ):
             raise HTTPException(
-                status_code=503,
+                status_code=422,
                 detail={
-                    "error": "encryption_not_configured",
-                    "message": "ENCRYPTION_KEY is not set on this server. "
-                    "Cannot store per-client API keys.",
+                    "error": "api_key_needed",
+                    "message": "Another AI provider needs its own API key: "
+                    "send analysis_llm_api_key too.",
                 },
             )
-        if raw_api_key is None or raw_api_key == "":
-            fields["analysis_llm_api_key_enc"] = None  # explicit clear
-        else:
+    for name in ("voice_engine_api_key", "analysis_llm_api_key", "webhook_secret"):
+        if name in fields:
+            value = fields.pop(name)
             try:
-                fields["analysis_llm_api_key_enc"] = encrypt(
-                    raw_api_key, settings.encryption_key
+                fields[f"{name}_enc"] = (
+                    encrypt(value, settings.encryption_key) if value else None
                 )
             except EncryptionError as exc:
                 raise HTTPException(
                     status_code=500,
                     detail={"error": "encryption_failed", "message": str(exc)},
                 ) from exc
+    if "voice_engine_api_key_enc" in fields:
+        fields["voice_account_id"] = None  # the next sync finds out whose key it is
 
     config = await tenants.update_config(session, client_id, **fields)
+    await session.commit()
+    await client_settings.refresh()
     return _config_response(config)
 
 
@@ -472,6 +477,7 @@ async def list_catalog_agents(
             voice_agent_id=r.voice_agent_id,
             agent_name=r.agent_name,
             agent_status=r.agent_status,
+            voice_account_id=r.voice_account_id,
             is_present=r.is_present,
             last_synced_at=r.last_synced_at,
         )
@@ -482,10 +488,11 @@ async def list_catalog_agents(
 @router.get("/agents/{agent_id}/variables", response_model=AgentVariables)
 async def get_agent_variables_admin(
     agent_id: str,
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
     session: AsyncSession = Depends(get_session),
 ) -> AgentVariables:
     """Admin-scoped variables endpoint — uses X-Admin-Key, not X-API-Key."""
+    voice_engine = await voice_engines.for_agent(session, agent_id)
     contract = await resolve_variables(voice_engine, agent_id, session=session)
     return AgentVariables(agent_id=agent_id, **contract)
 
@@ -517,13 +524,15 @@ async def set_client_agents(
     session: AsyncSession = Depends(get_session),
 ) -> None:
     await _get_client_or_404(session, client_id)
-    unknown = await agent_sync.unknown_agent_ids(session, body.voice_agent_ids)
+    unknown = await agent_sync.unknown_agent_ids(
+        session, client_id, body.voice_agent_ids
+    )
     if unknown:
         raise HTTPException(
             status_code=422,
             detail={
                 "error": "unknown_agents",
-                "message": "Some agent IDs are not in the catalog.",
+                "message": "Some agents are not in this client's voice engine account.",
                 "detail": unknown,
             },
         )
@@ -551,31 +560,42 @@ async def patch_client_agent(
 
 @router.post("/agents/sync", response_model=SyncResponse)
 async def sync_agents(
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
     session: AsyncSession = Depends(get_session),
 ) -> SyncResponse:
-    result = await agent_sync.sync_catalog(session, voice_engine)
+    result = await agent_sync.sync_catalog(session, voice_engines)
     return SyncResponse(**result)
 
 
 @router.get("/voice-engine/status", response_model=VoiceEngineStatusResponse)
 async def voice_engine_status(
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
+    settings: Settings = Depends(get_settings),
 ) -> VoiceEngineStatusResponse:
-    try:
-        account = await voice_engine.get_user()
-        return VoiceEngineStatusResponse(
-            voice_engine="ok",
-            base_url=voice_engine.base_url,
-            account=account if isinstance(account, dict) else {"data": account},
-        )
-    except VoiceEngineError as exc:
+    """Try every key in use: all have to work. With several, the answers are per customer."""
+    holders, problems = await voice_engines.key_holders()
+    accounts: dict[str, Any] = {}
+    for holder in holders:
+        customers = ", ".join(holder.customer_ids)
+        try:
+            accounts[customers] = await holder.engine.get_user()
+        except VoiceEngineError as exc:
+            problems[customers] = str(exc) + (
+                f" | body={exc.payload}" if exc.payload is not None else ""
+            )
+    if problems or not accounts:
+        detail = "; ".join(f"{who}: {what}" for who, what in problems.items())
         return VoiceEngineStatusResponse(
             voice_engine="error",
-            base_url=voice_engine.base_url,
-            detail=str(exc)
-            + (f" | body={exc.payload}" if exc.payload is not None else ""),
+            base_url=settings.voice_engine_base_url,
+            detail=detail or "No client has a voice engine key yet.",
         )
+    only = next(iter(accounts.values())) if len(accounts) == 1 else accounts
+    return VoiceEngineStatusResponse(
+        voice_engine="ok",
+        base_url=settings.voice_engine_base_url,
+        account=only if isinstance(only, dict) else {"data": only},
+    )
 
 
 # ── Phone number catalog ──────────────────────────────────────────────────────
@@ -593,6 +613,7 @@ async def list_phone_number_catalog(
             telephony_provider=r.telephony_provider,
             rented=r.rented,
             renewal_at=r.renewal_at,
+            voice_account_id=r.voice_account_id,
             is_present=r.is_present,
             last_synced_at=r.last_synced_at,
         )
@@ -602,10 +623,10 @@ async def list_phone_number_catalog(
 
 @router.post("/phone-numbers/sync", response_model=PhoneNumberSyncResponse)
 async def sync_phone_numbers(
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
     session: AsyncSession = Depends(get_session),
 ) -> PhoneNumberSyncResponse:
-    result = await phone_number_sync.sync_catalog(session, voice_engine)
+    result = await phone_number_sync.sync_catalog(session, voice_engines)
     return PhoneNumberSyncResponse(**result)
 
 
@@ -639,14 +660,15 @@ async def set_client_phone_numbers(
 ) -> None:
     await _get_client_or_404(session, client_id)
     unknown = await phone_number_sync.unknown_phone_number_ids(
-        session, body.phone_number_ids
+        session, client_id, body.phone_number_ids
     )
     if unknown:
         raise HTTPException(
             status_code=422,
             detail={
                 "error": "unknown_phone_numbers",
-                "message": "Some phone number IDs are not in the catalog.",
+                "message": "Some phone numbers are not in this client's "
+                "voice engine account.",
                 "detail": [str(uid) for uid in unknown],
             },
         )
@@ -666,8 +688,7 @@ async def admin_make_call(
     body: MakeCallRequest,
     validate: bool | None = None,
     session: AsyncSession = Depends(get_session),
-    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
-    settings: Settings = Depends(get_settings),
+    voice_engines: VoiceEngines = Depends(get_voice_engines),
 ) -> MakeCallResponse:
     """Place a call on a client's behalf from the operator console.
 
@@ -690,8 +711,7 @@ async def admin_make_call(
         session,
         client_id=client_id,
         body=body,
-        voice_engine=voice_engine,
-        settings=settings,
+        voice_engine=await voice_engines.for_client(client_id),
         validate=validate,
     )
 
@@ -850,7 +870,6 @@ async def admin_analyze_call(
     client_id: uuid.UUID,
     call_id: str,
     session: AsyncSession = Depends(get_session),
-    settings: Settings = Depends(get_settings),
 ) -> CallAnalysisResult:
     await _get_client_or_404(session, client_id)
     call = await get_call_by_voice_id(session, client_id, call_id)
@@ -867,8 +886,8 @@ async def admin_analyze_call(
                 "message": "Call has no transcript — analysis is not possible.",
             },
         )
-    client_config = await tenants.get_or_create_config(session, client_id)
-    analysis = await _analyze_call(session, call, settings, client_config)
+    client_config = await client_settings.get(client_id)
+    analysis = await _analyze_call(session, call, client_config)
     if analysis is None:
         raise HTTPException(
             status_code=503,

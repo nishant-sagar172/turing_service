@@ -20,11 +20,11 @@ from sqlalchemy.orm import InstrumentedAttribute, joinedload
 
 from app.config import Settings
 from app.core.call_status import CONNECTED_STATUSES, TERMINAL_STATUSES
-from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
+from app.core.voice_engine import VoiceEngineError
 from app.db.locks import try_lock
 from app.db.models import Batch, Call, CallAnalysis, Client, ClientConfig
 from app.db.session import get_session_factory
-from app.services import outcome_notifier
+from app.services import client_settings, outcome_notifier
 from app.services.analysis import (
     STATUS_CLASSIFIER_MODEL,
     AnalysisUnavailable,
@@ -33,7 +33,9 @@ from app.services.analysis import (
     save_analysis,
     workflow_code_for,
 )
+from app.services.client_settings import SettingMissingError
 from app.services.store import get_call_by_voice_id_global, upsert_call_from_execution
+from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.call_sync")
 
@@ -124,7 +126,7 @@ async def complete_call(call_id: uuid.UUID, settings: Settings) -> bool:
         if not locked:
             return True
         try:
-            done = await _analyse_and_send(call_id, settings)
+            done = await _analyse_and_send(call_id)
         except Exception:
             logger.exception("Completion failed for call %s", call_id)
             done = False
@@ -140,23 +142,20 @@ async def _update_call(call_id: uuid.UUID, **values: Any) -> None:
         await session.commit()
 
 
-async def _analyse_and_send(call_id: uuid.UUID, settings: Settings) -> bool:
+async def _analyse_and_send(call_id: uuid.UUID) -> bool:
     async with get_session_factory()() as session:
         row = (
             await session.execute(
-                select(Call, ClientConfig, Client.slug)
+                select(Call, Client.slug)
                 .join(Client, Client.id == Call.client_id)
-                .outerjoin(ClientConfig, ClientConfig.client_id == Call.client_id)
                 .options(joinedload(Call.analysis), joinedload(Call.batch))
                 .where(Call.id == call_id)
             )
         ).one_or_none()
     if row is None:
         return True
-    call, config, customer_id = row
-    if config is None:
-        logger.error("Client %s has no settings: call %s held", customer_id, call_id)
-        return False
+    call, customer_id = row
+    config = await client_settings.get(call.client_id)
     correcting = _has_status_guess_only(call)
     if call.notified_at is not None and not correcting:
         return True
@@ -165,7 +164,7 @@ async def _analyse_and_send(call_id: uuid.UUID, settings: Settings) -> bool:
     analysis = call.analysis
     if analysis is None or correcting:
         try:
-            fields = await _classify(call, settings, config)
+            fields = await _classify(call, config)
         except AnalysisUnavailable:
             held_for = timedelta(hours=config.analysis_hold_hours)
             if call.created_at > datetime.now(timezone.utc) - held_for:
@@ -193,7 +192,7 @@ async def _analyse_and_send(call_id: uuid.UUID, settings: Settings) -> bool:
         if not await outcome_notifier.forward_outcome(
             outcome,
             webhook_url=config.webhook_url,
-            webhook_secret=config.webhook_secret,
+            webhook_secret=client_settings.secret(config, "webhook_secret"),
             timeout_seconds=config.webhook_timeout_seconds,
         ):
             return False
@@ -202,14 +201,12 @@ async def _analyse_and_send(call_id: uuid.UUID, settings: Settings) -> bool:
     return True
 
 
-async def _classify(
-    call: Call, settings: Settings, config: ClientConfig
-) -> dict[str, Any] | None:
+async def _classify(call: Call, config: ClientConfig) -> dict[str, Any] | None:
     workflow_code = workflow_code_for(
         call, call.batch.workflow_code if call.batch else None, config
     )
     if _is_readable(call):
-        return await classify_transcript(call, workflow_code, settings, config)
+        return await classify_transcript(call, workflow_code, config)
     return classify_status(call, workflow_code)
 
 
@@ -245,23 +242,23 @@ async def _send_batch_status(batch_id: uuid.UUID) -> bool:
     async with get_session_factory()() as session:
         row = (
             await session.execute(
-                select(Batch, ClientConfig, Client.slug)
+                select(Batch, Client.slug)
                 .join(Client, Client.id == Batch.client_id)
-                .outerjoin(ClientConfig, ClientConfig.client_id == Batch.client_id)
                 .where(Batch.id == batch_id)
             )
         ).one_or_none()
     if row is None:
         return True
-    batch, config, customer_id = row
+    batch, customer_id = row
     if batch.notified_at is not None:
         return True
+    config = await client_settings.get(batch.client_id)
 
-    if config is not None and config.webhook_url:
+    if config.webhook_url:
         if not await outcome_notifier.forward_outcome(
             outcome_notifier.build_batch_event(batch, customer_id=customer_id),
             webhook_url=outcome_notifier.batch_event_url(config.webhook_url),
-            webhook_secret=config.webhook_secret,
+            webhook_secret=client_settings.secret(config, "webhook_secret"),
             timeout_seconds=config.webhook_timeout_seconds,
         ):
             return False
@@ -358,7 +355,7 @@ async def recover_unnotified_batches(session: AsyncSession, settings: Settings) 
 
 
 async def sync_open_single_calls(
-    session: AsyncSession, voice_engine: VoiceEngineClient, settings: Settings
+    session: AsyncSession, voice_engines: VoiceEngines, settings: Settings
 ) -> int:
     """Refresh open single calls from the voice engine; complete the ones that finished."""
     open_calls = (
@@ -385,9 +382,12 @@ async def sync_open_single_calls(
     executions: list[tuple[uuid.UUID, dict[str, Any]]] = []
     for open_call in open_calls:
         try:
+            voice_engine = await voice_engines.for_client(open_call.client_id)
             execution = await voice_engine.get_execution(str(open_call.voice_call_id))
-        except VoiceEngineError:
-            logger.warning("could not fetch execution %s", open_call.voice_call_id)
+        except (VoiceEngineError, SettingMissingError) as exc:
+            logger.warning(
+                "could not fetch execution %s: %s", open_call.voice_call_id, exc
+            )
             continue
         if isinstance(execution, dict):
             executions.append((open_call.client_id, execution))

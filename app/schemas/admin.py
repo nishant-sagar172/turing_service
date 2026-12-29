@@ -97,7 +97,13 @@ class ClientConfigUpdate(BaseModel):
     webhook_max_failures: int | None = None
     results_per_pass: int | None = None
     results_lookback_days: int | None = None
-    # Write-only: stored encrypted, never returned in responses
+    validate_agent_variables: bool | None = None
+    voice_engine_timeout_seconds: float | None = None
+    voice_engine_max_attempts: int | None = None
+    voice_engine_retry_delay_seconds: float | None = None
+    analysis_max_tokens: int | None = None
+    # Write-only, like webhook_secret: stored encrypted, never returned in responses
+    voice_engine_api_key: str | None = None
     analysis_llm_api_key: str | None = None
 
     @model_validator(mode="after")
@@ -106,7 +112,6 @@ class ClientConfigUpdate(BaseModel):
             "default_from_number",
             "webhook_url",
             "webhook_secret",
-            "analysis_llm_api_key",
         }
         empty = sorted(
             name
@@ -122,9 +127,16 @@ class ClientConfigResponse(BaseModel):
     default_from_number: str | None
     webhook_url: str | None
     webhook_secret_set: bool
+    validate_agent_variables: bool
+    voice_engine_api_key_set: bool
+    voice_account_id: str | None
+    voice_engine_timeout_seconds: float
+    voice_engine_max_attempts: int
+    voice_engine_retry_delay_seconds: float
     analysis_llm_provider: str
     analysis_llm_model: str
     analysis_llm_api_key_set: bool
+    analysis_max_tokens: int
     default_workflow_code: str
     analysis_max_attempts: int
     analysis_retry_delay_seconds: float
@@ -142,12 +154,14 @@ class SetAgentsRequest(BaseModel):
 class SyncResponse(BaseModel):
     synced: int
     removed: int
+    not_read: list[str]  # customer IDs whose voice-engine account gave no answer
 
 
 class CatalogAgentSummary(BaseModel):
     voice_agent_id: str
     agent_name: str | None
     agent_status: str | None
+    voice_account_id: str | None
     is_present: bool
     last_synced_at: datetime | None
 
@@ -182,6 +196,7 @@ class PhoneNumberCatalogSummary(BaseModel):
     telephony_provider: str | None
     rented: bool | None
     renewal_at: str | None
+    voice_account_id: str | None
     is_present: bool
     last_synced_at: datetime | None
 
@@ -201,3 +216,4 @@ class SetPhoneNumbersRequest(BaseModel):
 class PhoneNumberSyncResponse(BaseModel):
     synced: int
     removed: int
+    not_read: list[str]  # customer IDs whose voice-engine account gave no answer
