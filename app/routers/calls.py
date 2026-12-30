@@ -20,6 +20,7 @@ from app.schemas.analysis import (
     CallDetail,
     CallListItem,
     CallListResponse,
+    CallRecordingLink,
 )
 from app.schemas.calls import MakeCallRequest, MakeCallResponse, StopCallResponse
 from app.services.analysis import analyze_call
@@ -232,6 +233,27 @@ async def get_call(
         retry_count=call.retry_count,
         refined_transcript=refined_transcript,
         refined_transcript_status=refined_status,
+    )
+
+
+@router.get("/{execution_id}/recording", response_model=CallRecordingLink)
+async def get_call_recording(
+    execution_id: str,
+    tenant: TenantContext = Depends(get_current_tenant),
+    voice_engine: VoiceEngineClient = Depends(get_voice_engine),
+    session: AsyncSession = Depends(get_session),
+) -> CallRecordingLink:
+    call = await get_call_by_voice_id(session, tenant.client_id, execution_id)
+    if call is None or not call.recording_url:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "not_found",
+                "message": f"No recording for execution id '{execution_id}'.",
+            },
+        )
+    return CallRecordingLink(
+        url=await voice_engine.get_recording_link(call.recording_url)
     )
 
 

@@ -123,6 +123,12 @@ class CallDetail(CallListItem):
     refined_transcript_status: RefinedTranscriptStatus = "off"
 
 
+class CallRecordingLink(BaseModel):
+    """A temporary link that plays without credentials."""
+
+    url: str
+
+
 class CallListResponse(BaseModel):
     items: list[CallListItem]
     total: int
