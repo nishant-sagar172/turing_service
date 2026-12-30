@@ -11,7 +11,7 @@ parse_args "$@"
 setup
 confirm_database
 
-column_exists client_config voice_engine_api_key_enc || die "pre_db_cleanup.sh has not been run on $DB: run it and deploy first"
+column_exists clients voice_engine_api_key_enc || die "pre_db_cleanup.sh has not been run on $DB: run it and deploy first"
 
 # ── 2026-12-28: data nothing uses ─────────────────────────────────────────
 
@@ -26,41 +26,23 @@ else
 fi
 
 begin_step "Every client has its settings"
-# The old version can still add a client without them between the pre script and the deploy.
-if [ "$(sql_value "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'client_config'
-                   AND column_name IN ('analysis_llm_provider', 'analysis_llm_model', 'default_workflow_code') AND is_nullable = 'YES'")" = 0 ] \
-    && [ "$(sql_value "SELECT count(*) FROM clients c WHERE NOT EXISTS (SELECT 1 FROM client_config s WHERE s.client_id = c.id)")" = 0 ]; then
+# The old version can still add a client between the pre script and the deploy.
+if ! table_exists client_config \
+    || [ "$(sql_value "SELECT count(*) FROM clients WHERE voice_engine_api_key_enc IS NULL")" = 0 ]; then
     record "already done"
 else
-    if [ "$(sql_value "SELECT count(*) FROM clients c LEFT JOIN client_config s ON s.client_id = c.id
-                       WHERE s.analysis_llm_provider IS NULL OR s.analysis_llm_model IS NULL")" != 0 ]; then
-        load_ai_model
-    fi
-    run_sql_step 2026-12-28_customer_settings_complete.sql -v provider="${LLM_PROVIDER:-openai}" -v model="${LLM_MODEL:-}"
+    load_ai_model
+    run_sql_step 2026-12-30_late_clients_settings.sql -v provider="$LLM_PROVIDER" -v model="$LLM_MODEL"
 fi
 
 client_keys_step
 
-begin_step "Plain webhook secrets removed"
-if ! column_exists client_config webhook_secret; then
-    record "already done"
-else
-    run_sql_step 2026-12-28_plain_webhook_secret_dropped.sql
-fi
+if column_exists calls raw_payload || table_exists client_config; then backup_step; fi
 
-begin_step "Extra prompt text column removed"
-if ! column_exists client_config analysis_prompt_hint; then
-    record "already done"
-else
-    run_sql_step 2026-12-28_extra_prompt_text_dropped.sql
-fi
-
+begin_step "Delete the data nothing uses"
 if ! column_exists calls raw_payload; then
-    begin_step "Delete the data nothing uses"
     record "already done"
 else
-    backup_step
-    begin_step "Delete the data nothing uses"
     run_sql_step 2026-12-28_unused_data_dropped.sql
 fi
 
@@ -82,11 +64,13 @@ else
     run_sql_step 2026-12-29_unread_columns_dropped.sql
 fi
 
-begin_step "Remove the age limit on sending results"
-if ! column_exists client_config results_lookback_days; then
+# ── 2026-12-30: a client's settings, agents and phone numbers are on its own row ──
+
+begin_step "Remove the tables merged into clients"
+if ! table_exists client_config; then
     record "already done"
 else
-    run_sql_step 2026-12-29_results_lookback_dropped.sql
+    run_sql_step 2026-12-30_client_tables_dropped.sql
 fi
 
 # ── steps for a later rollout, to run after deploying, go here ───────────────

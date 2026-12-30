@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from app.db.models import Call, CallAnalysis, ClientConfig
+from app.db.models import Call, CallAnalysis, Client
 from app.schemas.analysis import CallAnalysisResult
 from app.services import analysis as analysis_service
 from app.services import analysis_prompt
@@ -71,8 +71,8 @@ class _Messages:
         return types.SimpleNamespace(content=[block], stop_reason="tool_use")
 
 
-def _config() -> ClientConfig:
-    return ClientConfig(
+def _config() -> Client:
+    return Client(
         analysis_llm_provider="anthropic",
         analysis_llm_model="m",
         analysis_llm_api_key_enc="k",

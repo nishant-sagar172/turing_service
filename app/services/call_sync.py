@@ -26,7 +26,7 @@ from app.core.call_status import (
 )
 from app.core.voice_engine import VoiceEngineError
 from app.db.locks import try_lock
-from app.db.models import Batch, Call, CallAnalysis, Client, ClientConfig
+from app.db.models import Batch, Call, CallAnalysis, Client
 from app.db.session import get_session_factory
 from app.services import client_settings, outcome_notifier
 from app.services.analysis import (
@@ -207,7 +207,7 @@ async def _analyse_and_send(call_id: uuid.UUID) -> bool:
     return True
 
 
-async def _classify(call: Call, config: ClientConfig) -> dict[str, Any] | None:
+async def _classify(call: Call, config: Client) -> dict[str, Any] | None:
     workflow_code = workflow_code_for(
         call, call.batch.workflow_code if call.batch else None, config
     )
@@ -348,10 +348,10 @@ async def _owed_per_client(
             client_id.label("client_id"),
             row_id.label("row_id"),
             position.label("position"),
-            ClientConfig.webhook_max_failures.label("max_failures"),
-            ClientConfig.results_per_pass.label("results_per_pass"),
+            Client.webhook_max_failures.label("max_failures"),
+            Client.results_per_pass.label("results_per_pass"),
         )
-        .join(ClientConfig, ClientConfig.client_id == client_id)
+        .join(Client, Client.id == client_id)
         .where(*conditions)
         .subquery()
     )
@@ -385,11 +385,11 @@ async def sync_open_single_calls(
     session: AsyncSession, voice_engines: VoiceEngines, settings: Settings
 ) -> int:
     """Refresh open single calls from the voice engine; complete the ones that finished,
-    and close those without a result for ``client_config.no_response_hours``."""
+    and close those without a result for ``clients.no_response_hours``."""
     open_calls = (
         await session.execute(
-            select(Call, ClientConfig.no_response_hours)
-            .join(ClientConfig, ClientConfig.client_id == Call.client_id)
+            select(Call, Client.no_response_hours)
+            .join(Client, Client.id == Call.client_id)
             .where(
                 Call.batch_id.is_(None),
                 Call.voice_call_id.isnot(None),

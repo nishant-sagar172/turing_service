@@ -272,8 +272,9 @@ SERVER_SETTINGS_SHELL_ONLY="VOICE_ENGINE_MAX_ATTEMPTS VOICE_ENGINE_RETRY_DELAY_S
 # Both scripts run it: the version before can add a client between them.
 client_keys_step() {
     begin_step "Every client has its own keys and call settings"
+    # The old tables are dropped by the post script; without them, every client has been through this.
     if ! column_exists client_config webhook_secret; then record "already done"; return; fi
-    if [ "$(sql_value "SELECT count(*) FROM client_config WHERE voice_engine_api_key_enc IS NULL")" = 0 ]; then
+    if [ "$(sql_value "SELECT count(*) FROM clients WHERE voice_engine_api_key_enc IS NULL")" = 0 ]; then
         record "already done"
         return
     fi
@@ -282,8 +283,8 @@ client_keys_step() {
         if [ -z "${!name:-}" ] && [ -f "$file" ]; then printf -v "$name" '%s' "$(env_file_value "$file" "$name")"; fi
         export "${name?}"
     done
-    note "copying the server's keys and call settings to: $(sql_value "SELECT string_agg(c.slug, ', ' ORDER BY c.slug)
-        FROM client_config s JOIN clients c ON c.id = s.client_id WHERE s.voice_engine_api_key_enc IS NULL")"
+    note "copying the server's keys and call settings to: $(sql_value "SELECT string_agg(slug, ', ' ORDER BY slug)
+        FROM clients WHERE voice_engine_api_key_enc IS NULL")"
     if [ -n "$DOCKER" ]; then
         for name in $SERVER_SETTINGS $SERVER_SETTINGS_SHELL_ONLY; do docker_env+=(-e "$name"); done
         docker run --rm -i --network "container:$DOCKER" -e DATABASE_URL "${docker_env[@]}" "$MIGRATE_IMAGE" python - \

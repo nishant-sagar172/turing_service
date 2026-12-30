@@ -5,7 +5,7 @@ Payload is signed with HMAC-SHA256 over the raw JSON body:
 
 Forwarding is best-effort: failures are logged, never raised, so the inbound
 voice-engine webhook is always ACKed (the reconcile poll covers missed
-deliveries). The URL/secret are per-client (``client_config``), resolved by
+deliveries). The URL/secret are per-client (``clients``), resolved by
 the caller from the owning row's ``client_id`` before this is invoked.
 """
 

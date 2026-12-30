@@ -21,11 +21,11 @@ async def list_agents(
     return [
         AgentSummary(
             id=catalog.voice_agent_id,
-            agent_name=config.display_name or catalog.agent_name,
+            agent_name=agent.display_name or catalog.agent_name,
             agent_status=catalog.agent_status,
-            display_name=config.display_name,
+            display_name=agent.display_name,
         )
-        for config, catalog in rows
+        for agent, catalog in rows
     ]
 
 

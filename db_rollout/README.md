@@ -73,7 +73,7 @@ The scripts read the database and do what it needs, asking only whether it is th
 1. Dump production (`pg_dump -Fc`) and restore it into a new database, for example `batra_rehearsal`.
 2. `bash db_rollout/pre_db_cleanup.sh --customer batra --db batra_rehearsal --docker <container>`
 3. Start this version on the copy. **Use a dead `VOICE_ENGINE_BASE_URL`, set `AGENT_SYNC_INTERVAL_MINUTES`
-   and `SINGLE_CALL_SYNC_INTERVAL_MINUTES` to 0, and clear `client_config.webhook_url` in the copy**, so
+   and `SINGLE_CALL_SYNC_INTERVAL_MINUTES` to 0, and clear `clients.webhook_url` in the copy**, so
    the test cannot call patients or send results to the live Kalaam. It needs the same `ENCRYPTION_KEY`.
 4. `bash db_rollout/post_db_cleanup.sh --customer batra --db batra_rehearsal --docker <container>`
 5. Check the console: clients, campaigns, calls, a call's details, analytics. Keep both summaries:
@@ -86,14 +86,16 @@ The scripts read the database and do what it needs, asking only whether it is th
 2. Deploy. The GitHub deploy also takes a backup and runs the migrations; it finds them already done.
 3. Check the console (the Dashboard tries every client's Bolna key), sync the agents, and check one real call from Kalaam to its result.
 4. Wait 3 minutes, then run `post_db_cleanup.sh`. It takes a backup and deletes what is no longer used.
-   Do not change a client's webhook secret between the two scripts.
+   Between the pre script and the deploy, do not change a client's settings, agents or phone numbers in the console:
+   the pre script has already copied them to where the new version reads them. If a step about the clients' settings or keys says
+   `APPLIED`, restart Turing: it keeps them in memory.
 5. Do it soon after the deploy: until then, a client that has old request log rows cannot be deleted in
    the console.
 6. On each customer's Kalaam server, once it is updated too: `python db_rollout/master_data_script.py --apply` sends its
    master data here. Without it, that Kalaam sends it the next night.
 
 **Going back:** before the post script, redeploy the previous version (the new columns and customer IDs do not
-affect it). After it, the previous version needs its backup restored, and calls made since are lost.
+affect it; settings changed since the deploy are not in it). After it, the previous version needs its backup restored, and calls made since are lost.
 
 ## New customer
 
@@ -114,6 +116,7 @@ affect it). After it, the previous version needs its backup restored, and calls 
 | pre | Migration `0028`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
 | pre | Migration `0029`: `client_setup_lists` also holds each centre's pathways, WhatsApp escalation types and its hospital and centre details with working hours, empty until its Kalaam sends them | 2026-12-29 |
 | pre | Migration `0035`: `client_setup_lists` becomes `client_master_data`, one row for each kind, so each is sent and kept on its own. Empty until the customer's Kalaam sends it | 2026-12-30 |
+| pre | Migration `0036`: each client's settings, agents and phone numbers are copied to its own row in `clients`, from `client_config`, `client_agent_config` and `client_phone_numbers` | 2026-12-30 |
 | pre | Migration `0030`: each client's own Google key in `client_config` | 2026-12-29 |
 | pre | Migration `0032`: each client's calling hours in `client_config`, 9 am to 8 pm to start with, and the hours each agent has in Bolna | 2026-12-29 |
 | pre | Calling hours: a client whose agents already have hours in Bolna keeps them (the hours they have in common), read from `agent_catalog.snapshot`. Check the hours it prints; change them in the console | 2026-12-29 |
@@ -122,14 +125,12 @@ affect it). After it, the previous version needs its backup restored, and calls 
 | pre | Migration `0031`: `calls.ended_at`, when the call ended, empty for old calls | 2026-12-29 |
 | pre and post | Every client has its own keys and call settings: clients without a Bolna key get the server's, encrypted, with its AI key for their provider if they have none that works, its caller number if they have none, and their webhook secret encrypted, and the server's Google key for refined transcripts if it has one. Stops if another key is missing | 2026-12-28 |
 | pre | Check: caller numbers used in the last 90 days that are neither assigned to the client nor its default. The new version refuses them; assign them in the console. Nothing is changed | 2026-12-29 |
-| post | Deleted: the plain webhook secrets (`client_config.webhook_secret`), without asking | 2026-12-28 |
 | pre | Customer ID: the client gets the `CLIENT_NAME` of its Kalaam as its ID (`clients.slug`). It finds the client by its ID or name ("Batra Hospital" for `batra`); without `--yes` it asks. If no single client fits, the script does the rest and ends with an error | 2026-12-28 |
-| post | Every client has its settings: fills in a client the old version added after the pre script | 2026-12-28 |
-| post | Deleted: the extra prompt text (`client_config.analysis_prompt_hint`), without asking | 2026-12-28 |
-| post | Deleted: `batches.recipients_snapshot`, `calls.raw_payload`, `call_analysis.raw_llm_response`, `agent_catalog.snapshot`, `phone_number_catalog.snapshot`, `clients.approved_by`, `client_config.visible_fields`, `agent_catalog.first_seen_at`, `calls.cost_cents`, `batches.mode`, `batches.retry_config`, `client_api_keys.expires_at`, tables `request_logs` and `agent_drift_events` | 2026-12-28 |
+| post | Every client has its settings: fills in a client the old version added after the pre script, with its agents and phone numbers | 2026-12-30 |
+| post | Deleted: `batches.recipients_snapshot`, `calls.raw_payload`, `call_analysis.raw_llm_response`, `agent_catalog.snapshot`, `phone_number_catalog.snapshot`, `clients.approved_by`, `agent_catalog.first_seen_at`, `calls.cost_cents`, `batches.mode`, `batches.retry_config`, `client_api_keys.expires_at`, tables `request_logs` and `agent_drift_events` | 2026-12-28 |
 | post | Six indexes no search uses are removed from `calls` and `call_analysis`; no data is touched | 2026-12-28 |
 | post | Deleted: what was saved and never read, `calls.voice_created_at` and `call_analysis.agent_id`, `batch_id`, `created_at` and `updated_at` (the call has its agent and campaign, `analyzed_at` the time), without asking | 2026-12-29 |
-| post | Deleted: `client_config.results_lookback_days`; results are now sent until the client takes them | 2026-12-29 |
+| post | Deleted: the tables `client_config`, `client_agent_config` and `client_phone_numbers`, now on the client's row. What the new version does not use goes with them: the plain webhook secrets, the extra prompt text, `visible_fields` and `results_lookback_days` | 2026-12-30 |
 
 By hand, not in the scripts, where they exist:
 

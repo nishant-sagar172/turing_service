@@ -10,16 +10,34 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
-from sqlalchemy import literal, select, union_all, update
+from sqlalchemy import Text, column, func, literal, select, true, union_all, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
-from app.db.models import AgentCatalog, ClientAgentConfig, ClientConfig
+from app.db.models import AgentCatalog, Client
 from app.services import client_settings
 from app.services.client_settings import ClientSettings, SettingMissingError
 
 logger = logging.getLogger("turing.voice_engines")
+
+_agent = func.jsonb_each(Client.agents).table_valued(
+    column("key", Text), column("value", JSONB), name="agent"
+)
+# One row for each agent a client may use, with the client's calling hours.
+AGENTS_IN_USE = (
+    select(
+        _agent.c.key.label("voice_agent_id"),
+        Client.id.label("client_id"),
+        Client.call_start_hour,
+        Client.call_end_hour,
+    )
+    .select_from(Client)
+    .join(_agent, true())
+    .where(_agent.c.value["enabled"].as_boolean())
+    .subquery()
+)
 
 
 class KeyHolders(NamedTuple):
@@ -53,7 +71,7 @@ class VoiceEngines:
         # change stays open for the calls still using it.
         self._engines: dict[tuple[str, float, int, float], VoiceEngineClient] = {}
 
-    def for_config(self, config: ClientConfig) -> VoiceEngineClient:
+    def for_config(self, config: Client) -> VoiceEngineClient:
         key = (
             client_settings.required_secret(config, "voice_engine_api_key"),
             config.voice_engine_timeout_seconds,
@@ -137,14 +155,14 @@ class VoiceEngines:
                 continue
             answers.append(AccountItems(account_id, items))
             moved = [
-                client.config.client_id
+                client.config.id
                 for client in holder.clients
                 if client.config.voice_account_id != account_id
             ]
             if moved:
                 await session.execute(
-                    update(ClientConfig)
-                    .where(ClientConfig.client_id.in_(moved))
+                    update(Client)
+                    .where(Client.id.in_(moved))
                     .values(voice_account_id=account_id)
                 )
         return AccountsRead(answers, sorted(not_read), error)
@@ -159,19 +177,13 @@ async def agent_clients(
 ) -> dict[str, uuid.UUID]:
     """A client whose key reaches each agent: one of its account, else one using it."""
     in_account = (
-        select(AgentCatalog.voice_agent_id, ClientConfig.client_id, literal(1))
-        .join(
-            ClientConfig,
-            ClientConfig.voice_account_id == AgentCatalog.voice_account_id,
-        )
+        select(AgentCatalog.voice_agent_id, Client.id, literal(1))
+        .join(Client, Client.voice_account_id == AgentCatalog.voice_account_id)
         .where(AgentCatalog.voice_agent_id.in_(voice_agent_ids))
     )
     using_it = select(
-        ClientAgentConfig.voice_agent_id, ClientAgentConfig.client_id, literal(0)
-    ).where(
-        ClientAgentConfig.voice_agent_id.in_(voice_agent_ids),
-        ClientAgentConfig.enabled.is_(True),
-    )
+        AGENTS_IN_USE.c.voice_agent_id, AGENTS_IN_USE.c.client_id, literal(0)
+    ).where(AGENTS_IN_USE.c.voice_agent_id.in_(voice_agent_ids))
     rows = (await session.execute(union_all(in_account, using_it))).all()
     return {
         voice_agent_id: client_id

@@ -29,7 +29,7 @@ if [ "$current" = "$head" ]; then
 else
     note "from: $current"
     note "to:   $head"
-    if table_exists clients && ! column_exists client_config analysis_max_attempts \
+    if table_exists client_config && ! column_exists client_config analysis_max_attempts \
         && [ "$(sql_value "SELECT count(*) FROM clients")" != 0 ]; then
         load_ai_model
     fi
@@ -80,11 +80,10 @@ begin_step "Caller numbers"
 refused="$(sql_value "
     SELECT string_agg(slug || ': ' || number, ', ' ORDER BY slug, number) FROM (
         SELECT DISTINCT c.slug, b.from_number AS number
-          FROM batches b JOIN clients c ON c.id = b.client_id LEFT JOIN client_config s ON s.client_id = c.id
+          FROM batches b JOIN clients c ON c.id = b.client_id
          WHERE b.from_number <> '' AND b.created_at > now() - interval '90 days'
-           AND regexp_replace(b.from_number, '\\D', '', 'g') <> regexp_replace(coalesce(s.default_from_number, ''), '\\D', '', 'g')
-           AND NOT EXISTS (SELECT 1 FROM client_phone_numbers a JOIN phone_number_catalog p ON p.id = a.phone_number_id
-                            WHERE a.client_id = c.id AND p.is_present
+           AND regexp_replace(b.from_number, '\\D', '', 'g') <> regexp_replace(coalesce(c.default_from_number, ''), '\\D', '', 'g')
+           AND NOT EXISTS (SELECT 1 FROM phone_number_catalog p WHERE c.phone_numbers ? p.phone_number AND p.is_present
                               AND regexp_replace(p.phone_number, '\\D', '', 'g') = regexp_replace(b.from_number, '\\D', '', 'g'))
     ) used")"
 if [ -n "$refused" ]; then

@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-from app.db.models import Call, ClientConfig
+from app.db.models import Call, Client
 from app.services import (
     agent_sync,
     analysis,
@@ -38,7 +38,7 @@ def _classify_with_error(
 
     monkeypatch.setattr(analysis, "_call_openai", _fail)
     monkeypatch.setattr(client_settings, "decrypt", lambda stored, _key: stored)
-    config = ClientConfig(
+    config = Client(
         analysis_llm_provider="openai",
         analysis_llm_model="gpt-5.6-luna",
         analysis_llm_api_key_enc="k",

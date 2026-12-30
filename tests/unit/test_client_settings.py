@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from app.core.encryption import encrypt
-from app.db.models import ClientConfig
+from app.db.models import Client
 from app.routers.admin import _config_response
 from app.schemas.admin import ClientConfigUpdate
 from app.services import client_settings
@@ -57,7 +57,7 @@ def test_only_what_is_sent_changes_and_the_rest_can_be_emptied() -> None:
 
 
 def test_the_answer_has_every_setting_and_no_secret() -> None:
-    config = ClientConfig(
+    config = Client(
         **_VALUES,
         webhook_secret_enc="encrypted",
         voice_engine_api_key_enc="encrypted",
@@ -76,7 +76,7 @@ def test_a_missing_or_unreadable_key_is_named_and_nothing_replaces_it(
 ) -> None:
     server = types.SimpleNamespace(encryption_key=Fernet.generate_key().decode())
     monkeypatch.setattr(client_settings, "get_settings", lambda: server)
-    config = ClientConfig(client_id=uuid.uuid4())
+    config = Client(id=uuid.uuid4())
     assert client_settings.secret(config, "webhook_secret") is None
     with pytest.raises(client_settings.SettingMissingError, match="voice_engine_api_k"):
         client_settings.required_secret(config, "voice_engine_api_key")

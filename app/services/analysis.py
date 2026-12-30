@@ -1,6 +1,6 @@
 """LLM-based call outcome classification.
 
-The provider, model, API key and retries are the client's own (``client_config``).
+The provider, model, API key and retries are the client's own (``clients``).
 
 Both Anthropic and OpenAI paths enforce structured output via tool/schema
 constraints — the model cannot return values outside the allowed enum set.
@@ -44,7 +44,7 @@ def _is_provider_down(exc: Exception) -> bool:
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Call, CallAnalysis, ClientConfig
+from app.db.models import Call, CallAnalysis, Client
 from app.services import client_settings
 from app.services.analysis_prompt import (
     NOT_INTERESTED_REASONS,
@@ -324,14 +324,14 @@ def _extract_loop_fields(
 
 
 def workflow_code_for(
-    call: Call, batch_workflow_code: str | None, client_config: ClientConfig
+    call: Call, batch_workflow_code: str | None, client: Client
 ) -> str:
     """Calling workflow: the call's own (single calls), its batch, then the
     client default."""
     for code in (
         call.workflow_code,
         batch_workflow_code,
-        client_config.default_workflow_code,
+        client.default_workflow_code,
     ):
         if code in WORKFLOWS:
             return str(code)
@@ -341,7 +341,7 @@ def workflow_code_for(
 async def classify_transcript(
     call: Call,
     workflow_code: str,
-    client_config: ClientConfig,
+    client: Client,
 ) -> dict[str, Any] | None:
     """The analysis columns for a call's transcript, or None if it can't be read.
 
@@ -353,15 +353,15 @@ async def classify_transcript(
         return None
 
     provider, model = (
-        client_config.analysis_llm_provider,
-        client_config.analysis_llm_model,
+        client.analysis_llm_provider,
+        client.analysis_llm_model,
     )
     if not provider or not model:
         logger.error("Client %s has no AI provider or model set", call.client_id)
         raise AnalysisUnavailable("no provider or model")
-    max_attempts = client_config.analysis_max_attempts
+    max_attempts = client.analysis_max_attempts
     try:
-        api_key = client_settings.required_secret(client_config, "analysis_llm_api_key")
+        api_key = client_settings.required_secret(client, "analysis_llm_api_key")
     except client_settings.SettingMissingError as exc:
         logger.error("Call %s not analysed: %s", call.id, exc)
         raise AnalysisUnavailable(str(exc)) from exc
@@ -382,7 +382,7 @@ async def classify_transcript(
                     system,
                     user_content,
                     tool_schema,
-                    client_config.analysis_max_tokens,
+                    client.analysis_max_tokens,
                 )
             else:
                 result = await _call_openai(
@@ -409,9 +409,7 @@ async def classify_transcript(
                 call.id,
                 type(exc).__name__,
             )
-            await asyncio.sleep(
-                client_config.analysis_retry_delay_seconds * (2**attempt)
-            )
+            await asyncio.sleep(client.analysis_retry_delay_seconds * (2**attempt))
 
     if result is None:
         return None
@@ -508,14 +506,14 @@ async def save_analysis(
 async def analyze_call(
     session: AsyncSession,
     call: Call,
-    client_config: ClientConfig,
+    client: Client,
 ) -> CallAnalysis | None:
     """Classify a call on request and save the result; None if it failed."""
     workflow_code = workflow_code_for(
-        call, call.batch.workflow_code if call.batch else None, client_config
+        call, call.batch.workflow_code if call.batch else None, client
     )
     try:
-        fields = await classify_transcript(call, workflow_code, client_config)
+        fields = await classify_transcript(call, workflow_code, client)
     except AnalysisUnavailable:
         return None
     if fields is None:

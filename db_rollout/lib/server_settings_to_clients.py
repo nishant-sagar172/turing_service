@@ -19,11 +19,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.encryption import EncryptionError, decrypt, encrypt
 
 _CLIENTS = text(
-    "SELECT s.id, c.slug, s.webhook_secret, s.default_from_number,"
-    " s.analysis_llm_provider, s.analysis_llm_api_key_enc,"
-    " s.settings->>'transcript_language' AS transcript_language"
-    " FROM client_config s JOIN clients c ON c.id = s.client_id"
-    " WHERE s.voice_engine_api_key_enc IS NULL ORDER BY c.slug FOR UPDATE OF s"
+    "SELECT c.id, c.slug, s.webhook_secret, c.default_from_number,"
+    " c.analysis_llm_provider, c.analysis_llm_api_key_enc,"
+    " c.settings->>'transcript_language' AS transcript_language"
+    " FROM clients c LEFT JOIN client_config s ON s.client_id = c.id"
+    " WHERE c.voice_engine_api_key_enc IS NULL ORDER BY c.slug FOR UPDATE OF c"
 )
 # Settings with a starting value: replaced only by what the server was given.
 _OPTIONAL = {
@@ -107,7 +107,7 @@ async def _fill(connection: Any) -> str:
             unrefined.append(client.slug)
         assignments = ", ".join(f"{column} = :{column}" for column in values)
         await connection.execute(
-            text(f"UPDATE client_config SET {assignments} WHERE id = :id"),
+            text(f"UPDATE clients SET {assignments} WHERE id = :id"),
             {**values, "id": client.id},
         )
     if unrefined:

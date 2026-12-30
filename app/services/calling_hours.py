@@ -15,9 +15,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
-from app.db.models import AgentCatalog, ClientAgentConfig, ClientConfig
+from app.db.models import AgentCatalog
 from app.services.client_settings import SettingMissingError
-from app.services.voice_engines import VoiceEngines, agent_clients
+from app.services.voice_engines import AGENTS_IN_USE, VoiceEngines, agent_clients
 
 logger = logging.getLogger("turing.calling_hours")
 
@@ -30,13 +30,11 @@ class Hours(NamedTuple):
 # An agent several clients use may call only when all of them allow it.
 _ALLOWED = (
     select(
-        ClientAgentConfig.voice_agent_id,
-        func.max(ClientConfig.call_start_hour).label("start"),
-        func.min(ClientConfig.call_end_hour).label("end"),
+        AGENTS_IN_USE.c.voice_agent_id,
+        func.max(AGENTS_IN_USE.c.call_start_hour).label("start"),
+        func.min(AGENTS_IN_USE.c.call_end_hour).label("end"),
     )
-    .join(ClientConfig, ClientConfig.client_id == ClientAgentConfig.client_id)
-    .where(ClientAgentConfig.enabled.is_(True))
-    .group_by(ClientAgentConfig.voice_agent_id)
+    .group_by(AGENTS_IN_USE.c.voice_agent_id)
     .subquery()
 )
 _WRONG_HOURS = (

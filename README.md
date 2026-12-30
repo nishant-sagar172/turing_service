@@ -64,8 +64,8 @@ To add a hospital, create and approve it in the console; approving shows its fir
 address, Bolna and LLM keys, caller number, agents and numbers are set there too, not here. Sync the agents
 after saving its Bolna key: hospitals can share one Bolna account or have their own.
 
-**Each hospital's settings** are its row in `client_config`, changed with
-`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and kept in memory: a change is used at once by the server process that saves it, and within a minute by the others. Turing
+**Each hospital's settings** are in its row in `clients`, changed with
+`PUT /v1/admin/clients/{client_id}/config` (send only what changes) and kept in memory: a change is used at once by the server process that saves it, and within a minute by the others. After a change made by hand in the database, restart Turing. Turing
 does not check that a number is sensible.
 
 | Setting | Starts as | Purpose |
@@ -141,9 +141,9 @@ it when that address ends in `/call-completed`. When the client has a secret, th
 
 | Table | Holds |
 |---|---|
-| `clients`, `client_config`, `client_api_keys` | Each hospital, its settings and its hashed keys |
+| `clients` | Each hospital with its settings, and the agents (`agents`) and phone numbers (`phone_numbers`) it may use |
+| `client_api_keys` | Its hashed API keys |
 | `client_master_data` | Each centre's master data, one row a kind: hospital and centre details with working hours, pathways, task types, outcomes with their reasons, WhatsApp escalation types. Each kind has its own endpoint, `PUT /v1/master-data/{kind}`; Kalaam sends it after a save and all of it once a day. Kept in memory (`client_settings.master_data`). Classification does not use it yet |
-| `client_agent_config`, `client_phone_numbers` | The agents and numbers a client may use |
 | `agent_catalog`, `phone_number_catalog` | Copies of Bolna's agents and numbers |
 | `batches`, `calls`, `call_analysis` | Campaigns, calls and their classified outcomes |
 

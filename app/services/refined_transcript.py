@@ -32,7 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.call_status import CONNECTED_STATUSES
-from app.db.models import Call, ClientConfig
+from app.db.models import Call, Client
 from app.db.session import get_session_factory
 from app.schemas.analysis import RefinedTranscript, RefinedTranscriptStatus
 from app.services import client_settings
@@ -243,7 +243,7 @@ def schedule_refinement(call_id: uuid.UUID) -> None:
 async def recover_refined_transcripts(session: AsyncSession) -> int:
     """Schedule recent connected calls that are still waiting for refined lines."""
     client_ids = [
-        client.config.client_id
+        client.config.id
         for client in await client_settings.all_clients()
         if get_transcript_language(client.config)
     ]
@@ -288,7 +288,7 @@ def _is_recoverable(call: Call) -> bool:
 
 
 def describe_refinement(
-    call: Call, config: ClientConfig
+    call: Call, config: Client
 ) -> tuple[RefinedTranscript | None, RefinedTranscriptStatus]:
     """The refined transcript and its status, as reported by the call detail APIs."""
     stored = call.refined_transcript or {}

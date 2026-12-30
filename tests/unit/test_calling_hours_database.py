@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.core.voice_engine import VoiceEngineError
-from app.db.models import AgentCatalog, Base, Client, ClientAgentConfig, ClientConfig
+from app.db.models import AgentCatalog, Base, Client
 from app.schemas.calls import MakeCallRequest
 from app.services import call_placement, calling_hours
 from tests.unit.test_refined_transcript_database import DATABASE_URL, pytestmark
@@ -49,7 +49,7 @@ async def session() -> AsyncIterator[AsyncSession]:
     async with async_sessionmaker(engine, expire_on_commit=False)() as opened:
         yield opened
         await opened.rollback()
-        for model in (ClientAgentConfig, ClientConfig, AgentCatalog, Client):
+        for model in (AgentCatalog, Client):
             await opened.execute(delete(model))
         await opened.commit()
     await engine.dispose()
@@ -57,11 +57,14 @@ async def session() -> AsyncIterator[AsyncSession]:
 
 async def _client(session: AsyncSession, agent_id: str, **hours: int) -> uuid.UUID:
     client_id = uuid.uuid4()
-    session.add(Client(id=client_id, name=str(client_id), slug=str(client_id)[:30]))
-    await session.flush()
-    session.add(ClientConfig(client_id=client_id, **hours))
     session.add(
-        ClientAgentConfig(client_id=client_id, voice_agent_id=agent_id, enabled=True)
+        Client(
+            id=client_id,
+            name=str(client_id),
+            slug=str(client_id)[:30],
+            agents={agent_id: {"enabled": True}, "unused": {"enabled": False}},
+            **hours,  # type: ignore[arg-type]
+        )
     )
     await session.flush()
     return client_id
@@ -105,8 +108,8 @@ async def test_no_call_before_its_agent_has_the_hours(
     agent_id, engine = await _agent(session), _Engine(refuses=refuses)
     client_id = await _client(session, agent_id)
 
-    async def settings(_client_id: uuid.UUID) -> ClientConfig:
-        return ClientConfig(validate_agent_variables=False)
+    async def settings(_client_id: uuid.UUID) -> Client:
+        return Client(validate_agent_variables=False)
 
     monkeypatch.setattr(call_placement.client_settings, "get", settings)
     place = call_placement.place_call(

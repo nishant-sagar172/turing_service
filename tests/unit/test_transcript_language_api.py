@@ -14,7 +14,7 @@ import pytest
 from fastapi import BackgroundTasks, FastAPI
 from fastapi.testclient import TestClient
 
-from app.db.models import Call, ClientConfig
+from app.db.models import Call, Client
 from app.db.session import get_session
 from app.dependencies import get_current_tenant
 from app.routers import admin as admin_router
@@ -34,13 +34,13 @@ class _Session:
 
 
 @pytest.fixture
-def config(monkeypatch: pytest.MonkeyPatch) -> ClientConfig:
-    stored = ClientConfig(settings={"voicemail": True, "nested": {"a": 1}})
+def config(monkeypatch: pytest.MonkeyPatch) -> Client:
+    stored = Client(settings={"voicemail": True, "nested": {"a": 1}})
 
-    async def get_config(*_args: Any) -> ClientConfig:
+    async def get_config(*_args: Any) -> Client:
         return stored
 
-    monkeypatch.setattr(tenants, "get_config", get_config)
+    monkeypatch.setattr(tenants, "get_client", get_config)
     monkeypatch.setattr(client_settings, "get", get_config)
     monkeypatch.setattr(client_settings, "refresh", AsyncMock())
     return stored
@@ -68,7 +68,7 @@ def test_get_returns_no_language_and_the_options(client: TestClient) -> None:
 
 
 def test_saving_and_clearing_keeps_the_other_settings(
-    client: TestClient, config: ClientConfig
+    client: TestClient, config: Client
 ) -> None:
     before = config.settings
 
@@ -97,7 +97,7 @@ def test_saving_and_clearing_keeps_the_other_settings(
     "body", [{"language": "fr"}, {"language": "KN"}, {"language": ""}, {}]
 )
 def test_unknown_language_is_rejected_and_not_saved(
-    client: TestClient, config: ClientConfig, body: dict[str, Any]
+    client: TestClient, config: Client, body: dict[str, Any]
 ) -> None:
     response = client.put("/me/transcript-language", json=body)
 
@@ -177,7 +177,7 @@ async def test_call_detail_carries_the_refined_transcript(
 @pytest.mark.parametrize("detail", [_client_detail, _admin_detail])
 @pytest.mark.asyncio
 async def test_call_detail_without_lines(
-    config: ClientConfig, monkeypatch: pytest.MonkeyPatch, detail: Any
+    config: Client, monkeypatch: pytest.MonkeyPatch, detail: Any
 ) -> None:
     off = await detail(_call(None), monkeypatch)
     config.settings = {"transcript_language": "kn"}

@@ -1,7 +1,7 @@
 """Gives every campaign call a final status, whether or not the voice engine ever reports one.
 
 Webhooks normally bring the results. This pass asks for those of the campaigns still open, and
-closes what stays without an answer for ``client_config.no_response_hours``. A result that comes
+closes what stays without an answer for ``clients.no_response_hours``. A result that comes
 later still replaces that (app/services/store.py) and is sent.
 """
 
@@ -22,7 +22,7 @@ from app.core.call_status import (
     TERMINAL_STATUSES,
 )
 from app.core.voice_engine import VoiceEngineError
-from app.db.models import Batch, Call, ClientConfig
+from app.db.models import Batch, Call, Client
 from app.db.session import get_session_factory
 from app.services.batch_sync import refresh_batch_status, sync_batch_executions
 from app.services.call_sync import gives_up
@@ -47,8 +47,8 @@ async def follow_up_open_batches(
     async with get_session_factory()() as session:
         open_batches = (
             await session.execute(
-                select(Batch.id, ClientConfig.no_response_hours)
-                .join(ClientConfig, ClientConfig.client_id == Batch.client_id)
+                select(Batch.id, Client.no_response_hours)
+                .join(Client, Client.id == Batch.client_id)
                 .where(
                     or_(
                         Batch.status.notin_(BATCH_ENDED_STATUSES),

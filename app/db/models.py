@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -45,7 +46,9 @@ class TimestampMixin:
 
 
 class Client(TimestampMixin, Base):
-    """A tenant: one registered consumer of this service."""
+    """A tenant: one registered consumer of this service, with its own settings. The values
+    those start with are the column defaults. What concerns the whole server is in
+    app/config.py."""
 
     __tablename__ = "clients"
 
@@ -61,55 +64,17 @@ class Client(TimestampMixin, Base):
     api_keys: Mapped[list[ClientApiKey]] = relationship(
         back_populates="client", cascade="all, delete-orphan"
     )
-    config: Mapped[ClientConfig | None] = relationship(
-        back_populates="client", cascade="all, delete-orphan", uselist=False
+
+    # The catalog agents it may use: {voice_agent_id: {enabled, display_name,
+    # variable_overrides}}. One switched off keeps its name and variables.
+    agents: Mapped[dict[str, dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
-    agent_configs: Mapped[list[ClientAgentConfig]] = relationship(
-        back_populates="client", cascade="all, delete-orphan"
-    )
-    phone_numbers: Mapped[list[ClientPhoneNumber]] = relationship(
-        back_populates="client", cascade="all, delete-orphan"
+    # The catalog phone numbers it may call from.
+    phone_numbers: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), nullable=False
     )
 
-
-class ClientApiKey(TimestampMixin, Base):
-    """A hashed API key credential belonging to a client. Plaintext shown once."""
-
-    __tablename__ = "client_api_keys"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    client_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-    key_prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
-    label: Mapped[str | None] = mapped_column(String(128))
-    status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
-    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    client: Mapped[Client] = relationship(back_populates="api_keys")
-
-
-class ClientConfig(TimestampMixin, Base):
-    """One client's settings. Every client has a row; the values it starts with are
-    the column defaults. What concerns the whole server is in app/config.py."""
-
-    __tablename__ = "client_config"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    client_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        unique=True,
-        nullable=False,
-    )
     default_from_number: Mapped[str | None] = mapped_column(String(32))
     # What the client chose for itself: transcript_language.
     settings: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
@@ -185,7 +150,28 @@ class ClientConfig(TimestampMixin, Base):
         Integer, server_default="72", nullable=False
     )
 
-    client: Mapped[Client] = relationship(back_populates="config")
+
+class ClientApiKey(TimestampMixin, Base):
+    """A hashed API key credential belonging to a client. Plaintext shown once."""
+
+    __tablename__ = "client_api_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    key_prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    label: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    client: Mapped[Client] = relationship(back_populates="api_keys")
 
 
 class ClientMasterData(Base):
@@ -228,31 +214,6 @@ class AgentCatalog(TimestampMixin, Base):
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ClientAgentConfig(TimestampMixin, Base):
-    """Per-client enablement + overrides for a catalog agent."""
-
-    __tablename__ = "client_agent_config"
-    __table_args__ = (
-        UniqueConstraint("client_id", "voice_agent_id", name="uq_client_agent"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    client_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    voice_agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    display_name: Mapped[str | None] = mapped_column(String(256))
-    variable_overrides: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-
-    client: Mapped[Client] = relationship(back_populates="agent_configs")
-
-
 class PhoneNumberCatalog(TimestampMixin, Base):
     """Turing's cached view of phone numbers on the voice engine account."""
 
@@ -268,40 +229,6 @@ class PhoneNumberCatalog(TimestampMixin, Base):
     renewal_at: Mapped[str | None] = mapped_column(String(64))
     is_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-    client_assignments: Mapped[list[ClientPhoneNumber]] = relationship(
-        back_populates="phone_number_catalog", cascade="all, delete-orphan"
-    )
-
-
-class ClientPhoneNumber(TimestampMixin, Base):
-    """Assignment of a catalog phone number to a client (tenant)."""
-
-    __tablename__ = "client_phone_numbers"
-    __table_args__ = (
-        UniqueConstraint("client_id", "phone_number_id", name="uq_client_phone_number"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    client_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    phone_number_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("phone_number_catalog.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-
-    client: Mapped[Client] = relationship(back_populates="phone_numbers")
-    phone_number_catalog: Mapped[PhoneNumberCatalog] = relationship(
-        back_populates="client_assignments"
-    )
 
 
 class Batch(TimestampMixin, Base):

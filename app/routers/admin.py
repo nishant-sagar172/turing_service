@@ -32,7 +32,6 @@ from app.db.models import (
     CallAnalysis,
     Client,
     ClientApiKey,
-    ClientConfig,
 )
 from app.db.session import get_session
 from app.dependencies import get_voice_engines
@@ -277,17 +276,17 @@ async def revoke_key(
 # ── Config ────────────────────────────────────────────────────────────────────
 
 
-def _config_response(config: ClientConfig) -> ClientConfigResponse:
+def _config_response(client: Client) -> ClientConfigResponse:
     return ClientConfigResponse(
         **{
-            name: getattr(config, name)
+            name: getattr(client, name)
             for name in ClientConfigResponse.model_fields
             if not name.endswith("_set")
         },
-        webhook_secret_set=bool(config.webhook_secret_enc),
-        voice_engine_api_key_set=bool(config.voice_engine_api_key_enc),
-        analysis_llm_api_key_set=bool(config.analysis_llm_api_key_enc),
-        google_api_key_set=bool(config.google_api_key_enc),
+        webhook_secret_set=bool(client.webhook_secret_enc),
+        voice_engine_api_key_set=bool(client.voice_engine_api_key_enc),
+        analysis_llm_api_key_set=bool(client.analysis_llm_api_key_enc),
+        google_api_key_set=bool(client.google_api_key_enc),
     )
 
 
@@ -296,9 +295,7 @@ async def get_config(
     client_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
 ) -> ClientConfigResponse:
-    await _get_client_or_404(session, client_id)
-    config = await tenants.get_or_create_config(session, client_id)
-    return _config_response(config)
+    return _config_response(await _get_client_or_404(session, client_id))
 
 
 @router.put("/clients/{client_id}/config", response_model=ClientConfigResponse)
@@ -308,14 +305,12 @@ async def update_config(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> ClientConfigResponse:
-    await _get_client_or_404(session, client_id)
-
-    config = await tenants.get_or_create_config(session, client_id)
+    client = await _get_client_or_404(session, client_id)
     fields = body.model_dump(exclude_unset=True)
     if "analysis_llm_provider" in fields and "analysis_llm_api_key" not in fields:
         if (
-            fields["analysis_llm_provider"] != config.analysis_llm_provider
-            and config.analysis_llm_api_key_enc
+            fields["analysis_llm_provider"] != client.analysis_llm_provider
+            and client.analysis_llm_api_key_enc
         ):
             raise HTTPException(
                 status_code=422,
@@ -326,8 +321,8 @@ async def update_config(
                 },
             )
     if "call_start_hour" in fields or "call_end_hour" in fields:
-        start = fields.get("call_start_hour", config.call_start_hour)
-        if start >= fields.get("call_end_hour", config.call_end_hour):
+        start = fields.get("call_start_hour", client.call_start_hour)
+        if start >= fields.get("call_end_hour", client.call_end_hour):
             raise HTTPException(
                 status_code=422,
                 detail={
@@ -355,10 +350,10 @@ async def update_config(
     if "voice_engine_api_key_enc" in fields:
         fields["voice_account_id"] = None  # the next sync finds out whose key it is
 
-    await tenants.update_config(session, config, **fields)
+    await tenants.update_config(session, client, **fields)
     await session.commit()
     await client_settings.refresh()
-    return _config_response(config)
+    return _config_response(client)
 
 
 # ── Admin batch listing per client ───────────────────────────────────────────
@@ -656,7 +651,7 @@ async def get_client_phone_numbers(
     session: AsyncSession = Depends(get_session),
 ) -> list[ClientPhoneNumberSummary]:
     await _get_client_or_404(session, client_id)
-    pairs = await phone_number_sync.list_client_phone_numbers(session, client_id)
+    assigned = await phone_number_sync.list_client_phone_numbers(session, client_id)
     return [
         ClientPhoneNumberSummary(
             id=catalog.id,
@@ -665,7 +660,7 @@ async def get_client_phone_numbers(
             rented=catalog.rented,
             is_present=catalog.is_present,
         )
-        for assignment, catalog in pairs
+        for catalog in assigned
     ]
 
 
@@ -893,8 +888,7 @@ async def admin_analyze_call(
                 "message": "Call has no transcript — analysis is not possible.",
             },
         )
-    client_config = await client_settings.get(client_id)
-    analysis = await _analyze_call(session, call, client_config)
+    analysis = await _analyze_call(session, call, await client_settings.get(client_id))
     if analysis is None:
         raise HTTPException(
             status_code=503,

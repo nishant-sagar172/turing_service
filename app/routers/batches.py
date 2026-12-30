@@ -18,7 +18,7 @@ from app.auth import TenantContext
 from app.config import Settings, get_settings
 from app.core.voice_engine import VoiceEngineClient, VoiceEngineError
 from app.core.csv_utils import CONTACT_COLUMN, recipients_to_csv
-from app.db.models import Batch, ClientConfig
+from app.db.models import Batch, Client
 from app.db.session import get_session
 from app.dependencies import get_center_id, get_current_tenant, get_voice_engine
 from app.schemas.batches import (
@@ -58,7 +58,7 @@ def _encode_retry_config(retry_config: RetryConfig | None) -> str | None:
 
 
 def _resolve_from_numbers(
-    config: ClientConfig, requested: list[str] | None
+    config: Client, requested: list[str] | None
 ) -> list[str] | None:
     if requested is not None:
         return requested

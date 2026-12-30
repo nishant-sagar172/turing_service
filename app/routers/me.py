@@ -20,6 +20,12 @@ from app.transcript_agent.languages import LANGUAGES
 router = APIRouter(prefix="/me", tags=["me"])
 
 
+_NOT_FOUND = HTTPException(
+    status_code=404,
+    detail={"error": "not_found", "message": "Client not found."},
+)
+
+
 @router.get("", response_model=MeResponse)
 async def get_me(
     tenant: TenantContext = Depends(get_current_tenant),
@@ -27,10 +33,7 @@ async def get_me(
 ) -> MeResponse:
     found = await tenants.get_client_and_key_count(session, tenant.client_id)
     if found is None:
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "not_found", "message": "Client not found."},
-        )
+        raise _NOT_FOUND
 
     client, active_count = found
     return MeResponse(
@@ -60,8 +63,8 @@ async def get_my_transcript_language(
     tenant: TenantContext = Depends(get_current_tenant),
     session: AsyncSession = Depends(get_session),
 ) -> TranscriptLanguageResponse:
-    config = await tenants.get_config(session, tenant.client_id)
-    return _transcript_language_response(tenants.get_transcript_language(config))
+    client = await tenants.get_client(session, tenant.client_id)
+    return _transcript_language_response(tenants.get_transcript_language(client))
 
 
 @router.put("/transcript-language", response_model=TranscriptLanguageResponse)
@@ -70,7 +73,10 @@ async def set_my_transcript_language(
     tenant: TenantContext = Depends(get_current_tenant),
     session: AsyncSession = Depends(get_session),
 ) -> TranscriptLanguageResponse:
-    await tenants.set_transcript_language(session, tenant.client_id, body.language)
+    client = await tenants.get_client(session, tenant.client_id)
+    if client is None:
+        raise _NOT_FOUND
+    await tenants.set_transcript_language(session, client, body.language)
     await session.commit()
     await client_settings.refresh()
     return _transcript_language_response(body.language)

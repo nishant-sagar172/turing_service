@@ -28,7 +28,6 @@ from app.db.models import (
     Call,
     CallAnalysis,
     Client,
-    ClientConfig,
     ClientMasterData,
 )
 from app.db.session import get_session
@@ -101,9 +100,9 @@ class _Tenant:
 
     async def set_language(self, language: str | None) -> None:
         async with self.sessions() as session:
-            await tenants.set_transcript_language(session, self.client_id, language)
-            config = await tenants.get_or_create_config(session, self.client_id)
-            await tenants.update_config(session, config, google_api_key_enc="k")
+            client = await session.get_one(Client, self.client_id)
+            await tenants.set_transcript_language(session, client, language)
+            await tenants.update_config(session, client, google_api_key_enc="k")
             await session.commit()
         await client_settings.refresh()
 
@@ -143,7 +142,6 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Tenant]:
             Base.metadata.create_all,
             tables=[
                 Client.__table__,
-                ClientConfig.__table__,
                 Batch.__table__,
                 Call.__table__,
                 CallAnalysis.__table__,
@@ -164,9 +162,6 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Tenant]:
     async with sessions() as session:
         await session.execute(delete(Call).where(Call.client_id == owner.client_id))
         await session.execute(delete(Batch).where(Batch.client_id == owner.client_id))
-        await session.execute(
-            delete(ClientConfig).where(ClientConfig.client_id == owner.client_id)
-        )
         await session.execute(delete(Client).where(Client.id == owner.client_id))
         await session.commit()
     await engine.dispose()
@@ -181,7 +176,7 @@ async def test_concurrent_runs_pay_once(
     both_have_read = asyncio.Barrier(2)
     read_config = client_settings.get
 
-    async def read_together(client_id: uuid.UUID) -> ClientConfig:
+    async def read_together(client_id: uuid.UUID) -> Client:
         config = await read_config(client_id)
         await asyncio.wait_for(both_have_read.wait(), timeout=10)
         return config
@@ -222,15 +217,15 @@ async def test_failed_attempts_are_counted_in_the_database(
 @pytest.mark.asyncio
 async def test_language_is_saved_beside_the_other_settings(tenant: _Tenant) -> None:
     async with tenant.sessions() as session:
-        session.add(ClientConfig(client_id=tenant.client_id, settings={"keep": 1}))
+        client = await session.get_one(Client, tenant.client_id)
+        client.settings = {"keep": 1}
         await session.commit()
 
     for language in ("kn", None):
         await tenant.set_language(language)
         async with tenant.sessions() as session:
-            config = await tenants.get_config(session, tenant.client_id)
-        assert config is not None
-        assert config.settings == {"keep": 1, "transcript_language": language}
+            client = await session.get_one(Client, tenant.client_id)
+        assert client.settings == {"keep": 1, "transcript_language": language}
 
 
 def _attempted(

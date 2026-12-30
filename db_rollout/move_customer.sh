@@ -97,10 +97,10 @@ run_on "$COPY_DB" post_db_cleanup.sh || fail_step
 [ "$(on_copy sql_value "SELECT version_num FROM alembic_version")" = "$(sql_value "SELECT version_num FROM alembic_version")" ] \
     || fail_step "$NEW_DB is at another version: run pre_db_cleanup.sh and post_db_cleanup.sh on it first"
 if [ -n "$KALAAM_URL" ]; then
-    on_copy sql_value "UPDATE client_config SET webhook_url = regexp_replace(webhook_url, '^https?://[^/]+', '${KALAAM_URL%/}')
-                        WHERE client_id = '$CLIENT_ID' AND webhook_url <> ''" >> "$STEP_LOG" 2>&1 || fail_step
+    on_copy sql_value "UPDATE clients SET webhook_url = regexp_replace(webhook_url, '^https?://[^/]+', '${KALAAM_URL%/}')
+                        WHERE id = '$CLIENT_ID' AND webhook_url <> ''" >> "$STEP_LOG" 2>&1 || fail_step
 fi
-record "done; call results go to $(on_copy sql_value "SELECT coalesce(nullif(webhook_url, ''), 'no address: set it in the console') FROM client_config WHERE client_id = '$CLIENT_ID'"), calls allowed $(on_copy sql_value "SELECT call_start_hour || ':00-' || call_end_hour || ':00' FROM client_config WHERE client_id = '$CLIENT_ID'")"
+record "done; call results go to $(on_copy sql_value "SELECT coalesce(nullif(webhook_url, ''), 'no address: set it in the console') FROM clients WHERE id = '$CLIENT_ID'"), calls allowed $(on_copy sql_value "SELECT call_start_hour || ':00-' || call_end_hour || ':00' FROM clients WHERE id = '$CLIENT_ID'")"
 
 # ── 5. into the new database ─────────────────────────────────────────────────
 if [ "$(sql_value "SELECT count(*) FROM clients")" != 0 ]; then backup_step; fi
@@ -116,16 +116,12 @@ SQL
     psql_cmd -q -c "COPY (SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public') TO STDOUT" < /dev/null
     cat <<'SQL'
 \.
-INSERT INTO rollout_move.rows_of (tbl, cond, shared, before_sql) VALUES
-    ('clients', format('id = %L', :'id'), false, NULL),
+INSERT INTO rollout_move.rows_of (tbl, cond, shared) VALUES
+    ('clients', format('id = %L', :'id'), false),
     -- Bolna's agents and numbers are one list for all customers: only the ones this customer uses or used
-    ('agent_catalog', format('voice_agent_id IN (SELECT voice_agent_id FROM public.client_agent_config WHERE client_id = %1$L
-        UNION SELECT agent_id FROM public.batches WHERE client_id = %1$L UNION SELECT agent_id FROM public.calls WHERE client_id = %1$L)', :'id'), true, NULL),
-    ('phone_number_catalog', format('id IN (SELECT phone_number_id FROM public.client_phone_numbers WHERE client_id = %L)', :'id'), true, NULL),
-    -- a number already in the new list has another id there
-    ('client_phone_numbers', format('client_id = %L', :'id'), false,
-     'UPDATE in_client_phone_numbers c SET phone_number_id = there.id
-        FROM in_phone_number_catalog n JOIN public.phone_number_catalog there USING (phone_number) WHERE n.id = c.phone_number_id;');
+    ('agent_catalog', format('voice_agent_id IN (SELECT jsonb_object_keys(agents) FROM public.clients WHERE id = %1$L
+        UNION SELECT agent_id FROM public.batches WHERE client_id = %1$L UNION SELECT agent_id FROM public.calls WHERE client_id = %1$L)', :'id'), true),
+    ('phone_number_catalog', format('phone_number IN (SELECT jsonb_array_elements_text(phone_numbers) FROM public.clients WHERE id = %L)', :'id'), true);
 INSERT INTO rollout_move.ignored VALUES ('alembic_version');
 SQL
 } | on_copy psql_cmd -q -v id="$CLIENT_ID" -f - > "$STEP_LOG" 2>&1 || fail_step

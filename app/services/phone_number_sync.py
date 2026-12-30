@@ -16,7 +16,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.voice_engine import VoiceEngineClient
-from app.db.models import ClientConfig, ClientPhoneNumber, PhoneNumberCatalog
+from app.db.models import Client, PhoneNumberCatalog
 from app.services.voice_engines import VoiceEngines
 
 logger = logging.getLogger("turing.phone_number_sync")
@@ -100,29 +100,23 @@ async def list_catalog(session: AsyncSession) -> list[PhoneNumberCatalog]:
 
 async def list_client_phone_numbers(
     session: AsyncSession, client_id: uuid.UUID
-) -> list[tuple[ClientPhoneNumber, PhoneNumberCatalog]]:
+) -> list[PhoneNumberCatalog]:
     """Assigned + present numbers for a client."""
-    result = await session.execute(
-        select(ClientPhoneNumber, PhoneNumberCatalog)
-        .join(
-            PhoneNumberCatalog,
-            ClientPhoneNumber.phone_number_id == PhoneNumberCatalog.id,
-        )
-        .where(
-            ClientPhoneNumber.client_id == client_id,
-            PhoneNumberCatalog.is_present.is_(True),
-        )
+    result = await session.scalars(
+        select(PhoneNumberCatalog)
+        .join(Client, Client.phone_numbers.has_key(PhoneNumberCatalog.phone_number))
+        .where(Client.id == client_id, PhoneNumberCatalog.is_present.is_(True))
         .order_by(PhoneNumberCatalog.phone_number)
     )
-    return [(a, c) for a, c in result.all()]
+    return list(result)
 
 
 async def get_assigned_numbers(
     session: AsyncSession, client_id: uuid.UUID
 ) -> list[str]:
     """E.164 strings for a client's assigned + present numbers."""
-    pairs = await list_client_phone_numbers(session, client_id)
-    return [cat.phone_number for _, cat in pairs]
+    assigned = await list_client_phone_numbers(session, client_id)
+    return [row.phone_number for row in assigned]
 
 
 def _digits(number: str) -> str:
@@ -130,13 +124,13 @@ def _digits(number: str) -> str:
 
 
 async def refuse_unassigned_numbers(
-    session: AsyncSession, config: ClientConfig, numbers: list[str]
+    session: AsyncSession, config: Client, numbers: list[str]
 ) -> None:
     """403 when a caller number is neither assigned to the client nor its default."""
     allowed = {_digits(config.default_from_number or "")} - {""}
     if all(_digits(number) in allowed for number in numbers):
         return
-    assigned = await get_assigned_numbers(session, config.client_id)
+    assigned = await get_assigned_numbers(session, config.id)
     allowed.update(map(_digits, assigned))
     for number in numbers:
         if _digits(number) not in allowed:
@@ -153,20 +147,14 @@ async def set_client_phone_numbers(
     session: AsyncSession, client_id: uuid.UUID, phone_number_ids: list[uuid.UUID]
 ) -> None:
     """Replace the client's full assignment set."""
-    result = await session.execute(
-        select(ClientPhoneNumber).where(ClientPhoneNumber.client_id == client_id)
+    numbers = await session.scalars(
+        select(PhoneNumberCatalog.phone_number)
+        .where(PhoneNumberCatalog.id.in_(phone_number_ids))
+        .order_by(PhoneNumberCatalog.phone_number)
     )
-    existing = {row.phone_number_id: row for row in result.scalars().all()}
-    wanted = set(phone_number_ids)
-
-    for pid, row in existing.items():
-        if pid not in wanted:
-            await session.delete(row)
-
-    for pid in wanted - existing.keys():
-        session.add(ClientPhoneNumber(client_id=client_id, phone_number_id=pid))
-
-    await session.flush()
+    await session.execute(
+        update(Client).where(Client.id == client_id).values(phone_numbers=list(numbers))
+    )
 
 
 async def unknown_phone_number_ids(
@@ -177,13 +165,13 @@ async def unknown_phone_number_ids(
         return []
     result = await session.execute(
         select(PhoneNumberCatalog.id)
-        .join(ClientConfig, ClientConfig.client_id == client_id)
+        .join(Client, Client.id == client_id)
         .where(
             PhoneNumberCatalog.id.in_(phone_number_ids),
             or_(
                 PhoneNumberCatalog.voice_account_id.is_(None),
-                ClientConfig.voice_account_id.is_(None),
-                PhoneNumberCatalog.voice_account_id == ClientConfig.voice_account_id,
+                Client.voice_account_id.is_(None),
+                PhoneNumberCatalog.voice_account_id == Client.voice_account_id,
             ),
         )
     )

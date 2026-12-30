@@ -1,6 +1,6 @@
 """The server's own settings, loaded from environment / .env via pydantic-settings.
 
-What belongs to one client, its keys included, is in client_config.
+What belongs to one client, its keys included, is in clients.
 """
 
 from functools import lru_cache
@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     encryption_key: str = Field(
         ...,
         description="Fernet key (base64, 32 bytes) that encrypts the clients' own keys "
-        'and secrets in client_config. Generate with: python -c "from cryptography.fernet '
+        'and secrets in clients. Generate with: python -c "from cryptography.fernet '
         'import Fernet; print(Fernet.generate_key().decode())"',
     )
 

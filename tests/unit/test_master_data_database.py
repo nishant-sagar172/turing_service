@@ -17,7 +17,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.db.models import Base, Client, ClientConfig
+from app.db.models import Base, Client
 from app.db.session import get_session
 from app.dependencies import get_center_id, get_current_tenant
 from app.routers import master_data
@@ -46,12 +46,6 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClien
     monkeypatch.setattr(client_settings, "_checked_at", float("-inf"))
     async with sessions() as session:
         session.add(Client(id=CLIENT, name="c", slug="c", status="active"))
-        await session.flush()
-        session.add(
-            ClientConfig(
-                client_id=CLIENT, analysis_llm_provider="openai", analysis_llm_model="m"
-            )
-        )
         await session.commit()
 
     async def session_for() -> AsyncIterator[AsyncSession]:
@@ -73,7 +67,6 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClien
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         yield client
     async with sessions() as session:
-        await session.execute(delete(ClientConfig))
         await session.execute(delete(Client).where(Client.id == CLIENT))
         await session.commit()
     await engine.dispose()

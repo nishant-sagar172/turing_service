@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.db.models import Call, CallAnalysis, ClientConfig
+from app.db.models import Call, CallAnalysis, Client
 from app.services import call_sync
 from app.services import refined_transcript as service
 from app.transcript_agent import agent
@@ -120,10 +120,8 @@ def _call(**overrides: Any) -> Call:
     return Call(agent_id="agent-1", **values)
 
 
-def _config(
-    language: str | None = "kn", webhook_url: str | None = None
-) -> ClientConfig:
-    return ClientConfig(
+def _config(language: str | None = "kn", webhook_url: str | None = None) -> Client:
+    return Client(
         settings={"transcript_language": language},
         webhook_url=webhook_url,
         google_api_key_enc="the client's key",
@@ -139,7 +137,7 @@ def _settings() -> TranscriptAgentSettings:
 
 class _World:
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, call: Call, config: ClientConfig | None
+        self, monkeypatch: pytest.MonkeyPatch, call: Call, config: Client | None
     ) -> None:
         self.call = call
         self.config = config
@@ -147,7 +145,7 @@ class _World:
         self.model = _Model(self.database)
         self.settings = _settings()
 
-        async def get_config(*_args: Any) -> ClientConfig | None:
+        async def get_config(*_args: Any) -> Client | None:
             return self.config
 
         monkeypatch.setattr(service, "get_session_factory", self.database.factory)
@@ -207,8 +205,8 @@ async def test_connected_call_gets_both_versions_and_pays_once(world: _World) ->
     "config",
     [
         None,
-        ClientConfig(settings=None),
-        ClientConfig(settings={}),
+        Client(settings=None),
+        Client(settings={}),
         _config(None),
         _config("fr"),
     ],
@@ -216,7 +214,7 @@ async def test_connected_call_gets_both_versions_and_pays_once(world: _World) ->
 )
 @pytest.mark.asyncio
 async def test_no_language_makes_no_request(
-    world: _World, config: ClientConfig | None
+    world: _World, config: Client | None
 ) -> None:
     world.config = config
 

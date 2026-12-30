@@ -1,6 +1,6 @@
 """Lifecycle + persistence for clients (tenants): creation,
 approval/rejection/suspension, API key issuance/rotation/revocation, and
-per-client config.
+its settings.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import generate_api_key, invalidate_cache
-from app.db.models import Batch, Call, Client, ClientApiKey, ClientConfig
+from app.db.models import Batch, Call, Client, ClientApiKey
 from app.transcript_agent.languages import LANGUAGES
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -69,7 +69,6 @@ async def admin_create_client(
         slug=slug,
         contact_email=contact_email,
         status=status,
-        config=ClientConfig(),
     )
     session.add(client)
     await session.flush()
@@ -198,46 +197,22 @@ async def get_client_and_key_count(
     return (row[0], row[1]) if row else None
 
 
-async def get_config(
-    session: AsyncSession, client_id: uuid.UUID
-) -> ClientConfig | None:
-    result = await session.execute(
-        select(ClientConfig).where(ClientConfig.client_id == client_id)
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_or_create_config(
-    session: AsyncSession, client_id: uuid.UUID
-) -> ClientConfig:
-    config = await get_config(session, client_id)
-    if config is None:
-        config = ClientConfig(client_id=client_id)
-        session.add(config)
-        await session.flush()
-    return config
-
-
-async def update_config(
-    session: AsyncSession, config: ClientConfig, **fields: Any
-) -> None:
+async def update_config(session: AsyncSession, client: Client, **fields: Any) -> None:
     for key, value in fields.items():
         setattr(
-            config, key, value
+            client, key, value
         )  # None is intentional — explicit null clears the column
     await session.flush()
 
 
-def get_transcript_language(config: ClientConfig | None) -> str | None:
-    language = (config.settings or {}).get(TRANSCRIPT_LANGUAGE_KEY) if config else None
+def get_transcript_language(client: Client | None) -> str | None:
+    language = (client.settings or {}).get(TRANSCRIPT_LANGUAGE_KEY) if client else None
     return language if language in LANGUAGES else None
 
 
 async def set_transcript_language(
-    session: AsyncSession, client_id: uuid.UUID, language: str | None
-) -> ClientConfig:
-    config = await get_or_create_config(session, client_id)
+    session: AsyncSession, client: Client, language: str | None
+) -> None:
     # A new dict: in-place changes to a JSONB column are not tracked.
-    config.settings = {**(config.settings or {}), TRANSCRIPT_LANGUAGE_KEY: language}
+    client.settings = {**(client.settings or {}), TRANSCRIPT_LANGUAGE_KEY: language}
     await session.flush()
-    return config

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from app.db.models import Call, CallAnalysis, ClientConfig
+from app.db.models import Call, CallAnalysis, Client
 from app.services import analysis as analysis_service
 from app.services import analysis_prompt
 from app.services.outcome_notifier import build_outcome
@@ -81,8 +81,8 @@ class _FakeOpenAICompletions:
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
 
-def _config(provider: str) -> ClientConfig:
-    return ClientConfig(
+def _config(provider: str) -> Client:
+    return Client(
         analysis_llm_provider=provider,
         analysis_llm_model="the-client's-model",
         analysis_llm_api_key_enc="the-client's-key",

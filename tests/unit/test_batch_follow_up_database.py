@@ -18,7 +18,7 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.core.call_status import NO_RESULT_REASON
 from app.core.voice_engine import VoiceEngineError
-from app.db.models import Batch, Call
+from app.db.models import Batch, Call, Client
 from app.routers import batches
 from app.schemas.batches import CreateBatchRequest, ScheduleBatchRequest
 from app.services import (
@@ -124,8 +124,8 @@ async def campaign(
     monkeypatch: pytest.MonkeyPatch,
 ) -> _Campaign:
     async with tenant.sessions() as session:
-        config = await tenants.get_or_create_config(session, tenant.client_id)
-        await tenants.update_config(session, config, webhook_url="http://k.invalid/x")
+        client = await session.get_one(Client, tenant.client_id)
+        await tenants.update_config(session, client, webhook_url="http://k.invalid/x")
         await session.commit()
     found = _Campaign(tenant, monkeypatch)
     found.engine.create_batch.return_value = {

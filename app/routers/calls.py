@@ -236,8 +236,8 @@ async def analyze_call_endpoint(
             },
         )
 
-    client_config = await client_settings.get(tenant.client_id)
-    analysis = await analyze_call(session, call, client_config)
+    client = await client_settings.get(tenant.client_id)
+    analysis = await analyze_call(session, call, client)
     if analysis is None:
         raise HTTPException(
             status_code=503,
