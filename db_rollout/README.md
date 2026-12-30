@@ -89,8 +89,8 @@ The scripts read the database and do what it needs, asking only whether it is th
    Do not change a client's webhook secret between the two scripts.
 5. Do it soon after the deploy: until then, a client that has old request log rows cannot be deleted in
    the console.
-6. On each customer's Kalaam server, once it is updated too: `python db_rollout/setup_lists_script.py --apply` sends its
-   Setup here. Without it, that Kalaam sends it the next night.
+6. On each customer's Kalaam server, once it is updated too: `python db_rollout/master_data_script.py --apply` sends its
+   master data here. Without it, that Kalaam sends it the next night.
 
 **Going back:** before the post script, redeploy the previous version (the new columns and customer IDs do not
 affect it). After it, the previous version needs its backup restored, and calls made since are lost.
@@ -104,7 +104,7 @@ affect it). After it, the previous version needs its backup restored, and calls 
   3. In the console: add the client with its customer ID (the `CLIENT_NAME` of its Kalaam), approve it, set its
      Bolna, AI and (for refined transcripts) Google keys and caller number, sync the agents and phone numbers and assign its own, and set its webhook URL and secret. Give Kalaam the API key and the same webhook secret.
      Its other settings start as listed in Turing's README; change them there or in kalaam-console.
-  4. On the customer's Kalaam server: `python db_rollout/setup_lists_script.py --apply` sends its Setup here.
+  4. On the customer's Kalaam server: `python db_rollout/master_data_script.py --apply` sends its master data here.
 
 ## What the steps do
 
@@ -113,6 +113,7 @@ affect it). After it, the previous version needs its backup restored, and calls 
 | pre | Migrations `0024` to `0027`: `batches.center_id` and `calls.patient_id`, Kalaam's IDs, empty for old rows; every client's own settings in `client_config` (AI model, retries, limits, time limits), with the values used until now. A client with no AI model gets `LLM_PROVIDER` and `LLM_MODEL` of `.env.prod`, else `openai` and its provider's default model (`gpt-5.6-luna`, or `claude-haiku-4-5-20251001` for Anthropic); new, empty table `client_setup_lists`, filled by each customer's Kalaam | 2026-12-28 |
 | pre | Migration `0028`: each client's own Bolna key, time limits and retries, prompt variable check, longest AI answer and encrypted webhook secret in `client_config`; the Bolna account of each agent and phone number, filled by the next sync | 2026-12-28 |
 | pre | Migration `0029`: `client_setup_lists` also holds each centre's pathways, WhatsApp escalation types and its hospital and centre details with working hours, empty until its Kalaam sends them | 2026-12-29 |
+| pre | Migration `0035`: `client_setup_lists` becomes `client_master_data`, one row for each kind, so each is sent and kept on its own. Empty until the customer's Kalaam sends it | 2026-12-30 |
 | pre | Migration `0030`: each client's own Google key in `client_config` | 2026-12-29 |
 | pre | Migration `0032`: each client's calling hours in `client_config`, 9 am to 8 pm to start with, and the hours each agent has in Bolna | 2026-12-29 |
 | pre | Calling hours: a client whose agents already have hours in Bolna keeps them (the hours they have in common), read from `agent_catalog.snapshot`. Check the hours it prints; change them in the console | 2026-12-29 |

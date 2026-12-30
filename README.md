@@ -96,7 +96,7 @@ Errors always look like `{"error", "message", "detail", "request_id"}`, and ever
 
 | Who | Key | Endpoints |
 |---|---|---|
-| Kalaam | `X-API-Key` (per client), with the IDs below | `/v1/me`, `/v1/agents`, `/v1/phone-numbers`, `/v1/workflows`, `/v1/batches`, `/v1/calls`, `/v1/analytics`, `/v1/setup-lists`, `/v1/dates/resolve` |
+| Kalaam | `X-API-Key` (per client), with the IDs below | `/v1/me`, `/v1/agents`, `/v1/phone-numbers`, `/v1/workflows`, `/v1/batches`, `/v1/calls`, `/v1/analytics`, `/v1/master-data/*`, `/v1/dates/resolve` |
 | Console | `X-Admin-Key` | `/v1/admin/*`, including single test calls |
 | Bolna | source address | `/webhooks/voice` |
 | Monitoring | none | `/health`, `/health/ready` (checks the database) |
@@ -142,7 +142,7 @@ it when that address ends in `/call-completed`. When the client has a secret, th
 | Table | Holds |
 |---|---|
 | `clients`, `client_config`, `client_api_keys` | Each hospital, its settings and its hashed keys |
-| `client_setup_lists` | What each centre has in Kalaam's Setup: hospital and centre details with working hours, pathways, task types, outcome groups, outcomes, reasons and WhatsApp escalation types in use. Sent by Kalaam, kept in memory (`client_settings.center_setup`). Classification does not use it yet |
+| `client_master_data` | Each centre's master data, one row a kind: hospital and centre details with working hours, pathways, task types, outcomes with their reasons, WhatsApp escalation types. Each kind has its own endpoint, `PUT /v1/master-data/{kind}`; Kalaam sends it after a save and all of it once a day. Kept in memory (`client_settings.master_data`). Classification does not use it yet |
 | `client_agent_config`, `client_phone_numbers` | The agents and numbers a client may use |
 | `agent_catalog`, `phone_number_catalog` | Copies of Bolna's agents and numbers |
 | `batches`, `calls`, `call_analysis` | Campaigns, calls and their classified outcomes |

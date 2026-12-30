@@ -1,5 +1,5 @@
-"""Each client's settings (``client_config``) and what its centres have in Kalaam's
-Setup (``client_setup_lists``), kept in memory.
+"""Each client's settings (``client_config``) and its centres' master data
+(``client_master_data``), kept in memory.
 
 Every worker holds all of them, so a request or a finished call does not read them
 from the database. The worker that saves a change uses it at once; a cheap check every
@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.core.encryption import EncryptionError, decrypt
-from app.db.models import Client, ClientConfig, ClientSetupLists
+from app.db.models import Client, ClientConfig, ClientMasterData
 from app.db.session import get_session_factory
 
 logger = logging.getLogger("turing.client_settings")
@@ -32,6 +32,10 @@ Secret = Literal[
     "voice_engine_api_key", "analysis_llm_api_key", "google_api_key", "webhook_secret"
 ]
 
+MasterDataKind = Literal[
+    "center_details", "pathways", "task_types", "outcomes", "escalation_types"
+]
+
 
 class SettingMissingError(Exception):
     """A client lacks a setting it needs, or the stored one cannot be read."""
@@ -40,7 +44,8 @@ class SettingMissingError(Exception):
 class ClientSettings(NamedTuple):
     customer_id: str
     config: ClientConfig
-    centers: dict[uuid.UUID, ClientSetupLists]
+    # Centre → kind → data.
+    centers: dict[uuid.UUID, dict[str, Any]]
 
 
 _clients: dict[uuid.UUID, ClientSettings] = {}
@@ -59,8 +64,8 @@ async def refresh() -> None:
                     func.count(ClientConfig.id),
                     func.max(ClientConfig.updated_at),
                     func.max(Client.updated_at),
-                    select(func.count(ClientSetupLists.center_id)).scalar_subquery(),
-                    select(func.max(ClientSetupLists.updated_at)).scalar_subquery(),
+                    select(func.count(ClientMasterData.center_id)).scalar_subquery(),
+                    select(func.max(ClientMasterData.updated_at)).scalar_subquery(),
                 ).join(Client, Client.id == ClientConfig.client_id)
             )
         ).one()
@@ -75,9 +80,10 @@ async def refresh() -> None:
                 config.client_id: ClientSettings(slug, config, {})
                 for slug, config in rows.all()
             }
-            for setup in await session.scalars(select(ClientSetupLists)):
-                if setup.client_id in clients:
-                    clients[setup.client_id].centers[setup.center_id] = setup
+            for kept in await session.scalars(select(ClientMasterData)):
+                if kept.client_id in clients:
+                    centers = clients[kept.client_id].centers
+                    centers.setdefault(kept.center_id, {})[kept.kind] = kept.data
             _clients = clients
             _version, _loaded_at = version, now
     _checked_at = now
@@ -110,14 +116,14 @@ async def get(client_id: uuid.UUID) -> ClientConfig:
     return found.config
 
 
-async def center_setup(
-    client_id: uuid.UUID, center_id: uuid.UUID
-) -> ClientSetupLists | None:
-    """What the centre has in Kalaam's Setup; None until its Kalaam sends it. Not
-    attached to a session, so not to be changed."""
+async def master_data(
+    client_id: uuid.UUID, center_id: uuid.UUID, kind: MasterDataKind
+) -> Any | None:
+    """The centre's data of this kind; None until it is sent. Shared, so not to be
+    changed."""
     await _refresh_if_due()
     found = _clients.get(client_id)
-    return found.centers.get(center_id) if found else None
+    return found.centers.get(center_id, {}).get(kind) if found else None
 
 
 def customer_id_of(client_id: uuid.UUID) -> str:

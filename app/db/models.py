@@ -188,10 +188,10 @@ class ClientConfig(TimestampMixin, Base):
     client: Mapped[Client] = relationship(back_populates="config")
 
 
-class ClientSetupLists(Base):
-    """What one centre has in Kalaam's Setup, as its Kalaam last sent it."""
+class ClientMasterData(Base):
+    """One kind of one centre's master data (app/schemas/master_data.py), as last sent."""
 
-    __tablename__ = "client_setup_lists"
+    __tablename__ = "client_master_data"
 
     client_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -199,14 +199,9 @@ class ClientSetupLists(Base):
         primary_key=True,
     )
     center_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    # Empty only in a row saved before Kalaam sent them (escalation_types too).
-    hospital: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    center: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    pathways: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
-    task_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
-    outcome_groups: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
-    escalation_types: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
-    # When Kalaam read them; an older reading never replaces a newer one.
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    data: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    # When its owner read it; an older reading never replaces a newer one.
     read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # When it was saved here: how the other workers notice (client_settings.py).
     updated_at: Mapped[datetime] = mapped_column(

@@ -32,9 +32,9 @@ from app.routers import (
     calls,
     dates,
     health,
+    master_data,
     me,
     phone_numbers,
-    setup_lists,
     workflows,
     webhooks,
 )
@@ -173,7 +173,7 @@ def create_app() -> FastAPI:
     app.include_router(batches.router, prefix="/v1")
     app.include_router(phone_numbers.router, prefix="/v1")
     app.include_router(agents.router, prefix="/v1")
-    app.include_router(setup_lists.router, prefix="/v1")
+    app.include_router(master_data.router, prefix="/v1")
     app.include_router(workflows.router, prefix="/v1")
     app.include_router(dates.router, prefix="/v1")
 

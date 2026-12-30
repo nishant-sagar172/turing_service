@@ -29,7 +29,7 @@ from app.db.models import (
     CallAnalysis,
     Client,
     ClientConfig,
-    ClientSetupLists,
+    ClientMasterData,
 )
 from app.db.session import get_session
 from app.dependencies import get_current_tenant
@@ -147,7 +147,7 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Tenant]:
                 Batch.__table__,
                 Call.__table__,
                 CallAnalysis.__table__,
-                ClientSetupLists.__table__,
+                ClientMasterData.__table__,
             ],
         )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
