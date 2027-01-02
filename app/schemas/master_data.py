@@ -21,6 +21,10 @@ class SetupItem(BaseModel):
 
 class SetupTaskType(SetupItem):
     description: str = ""
+    # Setup's two ticks: whether its tasks can be booked, and booked as recurring sessions. None: not
+    # sent (a Kalaam older than them).
+    allow_booking: bool | None = None
+    allow_sessions: bool | None = None
 
 
 class SetupEscalationType(SetupItem):

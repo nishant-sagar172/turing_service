@@ -379,6 +379,10 @@ class CallAnalysis(Base):
     reschedule_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deceased_reported: Mapped[bool | None] = mapped_column(Boolean)
     estimate_amount: Mapped[float | None] = mapped_column(Float)
+    # {task_type, outcome, reason}, the centre's own codes (services/setup_choice.py).
+    setup_choice: Mapped[dict[str, str] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
     model_used: Mapped[str | None] = mapped_column(String(128))
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

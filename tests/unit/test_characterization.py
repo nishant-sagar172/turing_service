@@ -157,6 +157,7 @@ def test_analysis_result_maps_none_requests_and_symptoms_to_empty_lists() -> Non
         reschedule_to=None,
         deceased_reported=None,
         estimate_amount=None,
+        setup_choice=None,
         model_used="openai/gpt-5.6-luna",
         analyzed_at=None,
     )
@@ -208,6 +209,7 @@ def test_analysis_result_passes_through_pre_disposition_rows() -> None:
         reschedule_to=None,
         deceased_reported=None,
         estimate_amount=None,
+        setup_choice=None,
         model_used="status-classifier/v1",
         analyzed_at=None,
     )

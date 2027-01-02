@@ -15,9 +15,15 @@ _ITEM = {"code": "lab_test", "name": "Lab Test"}
 _REASON = {"code": "scheduled", "name": "Scheduled"}
 _OUTCOME = {"code": "booking", "name": "Booked", "reasons": [_REASON]}
 _GROUP = {"code": "booked", "name": "Booked", "outcomes": [_OUTCOME]}
+_TASK_TYPE = {
+    **_ITEM,
+    "description": "Blood",
+    "allow_booking": True,
+    "allow_sessions": False,
+}
 LISTS: list[tuple[type[BaseModel], dict[str, Any]]] = [
     (schemas.PathwaysUpdate, _ITEM),
-    (schemas.TaskTypesUpdate, {**_ITEM, "description": "Blood"}),
+    (schemas.TaskTypesUpdate, _TASK_TYPE),
     (schemas.OutcomesUpdate, _GROUP),
     (schemas.EscalationTypesUpdate, {**_ITEM, "description": ""}),
 ]
@@ -27,6 +33,15 @@ LISTS: list[tuple[type[BaseModel], dict[str, Any]]] = [
 def test_a_list_is_kept_as_sent(model: type[BaseModel], item: dict[str, Any]) -> None:
     update = model.model_validate({"read_at": READ_AT, "items": [item]})
     assert update.model_dump(exclude={"read_at"}) == {"items": [item]}
+
+
+def test_a_task_type_from_an_older_kalaam_has_its_ticks_not_known() -> None:
+    update = schemas.TaskTypesUpdate.model_validate(
+        {"read_at": READ_AT, "items": [_ITEM]}
+    )
+    kept = update.items[0]
+    assert kept.allow_booking is None
+    assert kept.allow_sessions is None
 
 
 @pytest.mark.parametrize("model, item", LISTS)

@@ -29,7 +29,12 @@ __all__ = ["pytestmark"]
 CLIENT, CENTER, OTHER = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 _ITEM = {"code": "opd", "name": "OPD"}
 _GROUP = {"code": "g", "name": "G", "outcomes": [{**_ITEM, "reasons": [_ITEM]}]}
-_TYPE = {**_ITEM, "description": ""}
+_ESCALATION = {**_ITEM, "description": ""}
+_TYPE = {
+    **_ESCALATION,
+    "allow_booking": True,
+    "allow_sessions": False,
+}
 
 
 @pytest_asyncio.fixture
@@ -94,7 +99,7 @@ async def test_each_kind_is_saved_and_read_on_its_own(api: httpx.AsyncClient) ->
         ("pathways", {"items": [_ITEM]}),
         ("task-types", {"items": [_TYPE]}),
         ("outcomes", {"items": [_GROUP]}),
-        ("escalation-types", {"items": [_TYPE]}),
+        ("escalation-types", {"items": [_ESCALATION]}),
     ]
     for kind, body in sent:
         assert (await _put(api, kind, 10, **body)).json() == {"saved": True}
@@ -105,7 +110,7 @@ async def test_each_kind_is_saved_and_read_on_its_own(api: httpx.AsyncClient) ->
     assert await read(CLIENT, CENTER, "pathways") == [_ITEM]
     assert await read(CLIENT, CENTER, "task_types") == [_TYPE]
     assert await read(CLIENT, CENTER, "outcomes") == [_GROUP]
-    assert await read(CLIENT, CENTER, "escalation_types") == [_TYPE]
+    assert await read(CLIENT, CENTER, "escalation_types") == [_ESCALATION]
     assert await read(CLIENT, OTHER, "pathways") is None
 
 

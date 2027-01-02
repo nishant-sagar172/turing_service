@@ -49,6 +49,7 @@ class CallAnalysisResult(BaseModel):
     reschedule_to: datetime | None = None
     deceased_reported: bool | None = None
     estimate_amount: float | None = None
+    setup_choice: dict[str, Any] | None = None
     model_used: str | None
     analyzed_at: datetime | None
 
@@ -85,6 +86,7 @@ class CallAnalysisResult(BaseModel):
             reschedule_to=_ist_or_none(analysis.reschedule_to),
             deceased_reported=analysis.deceased_reported,
             estimate_amount=analysis.estimate_amount,
+            setup_choice=analysis.setup_choice,
             model_used=analysis.model_used,
             analyzed_at=analysis.analyzed_at,
         )

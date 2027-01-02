@@ -88,6 +88,7 @@ def build_outcome(
             "reschedule_to": _ist_iso(analysis.reschedule_to),
             "deceased_reported": analysis.deceased_reported,
             "estimate_amount": analysis.estimate_amount,
+            "setup_choice": analysis.setup_choice,
             "model_used": analysis.model_used,
             "analyzed_at": (
                 analysis.analyzed_at.isoformat() if analysis.analyzed_at else None

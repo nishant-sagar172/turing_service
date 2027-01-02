@@ -56,6 +56,12 @@ from app.services.analysis_prompt import (
 )
 from app.services.date_resolver import COUNTRY_RULES, to_ist
 from app.services.dispositions import resolve_disposition
+from app.services.setup_choice import (
+    chosen,
+    prompt_section,
+    schema_fields,
+    setup_lists,
+)
 from app.services.workflows import (
     DEFAULT_WORKFLOW_CODE,
     NOT_CONNECTED_OUTCOME,
@@ -369,6 +375,15 @@ async def classify_transcript(
     system = build_system_prompt(workflow_code)
     tool_schema = build_tool_schema(workflow_code)
     user_content = build_user_content(call)
+    lists = await setup_lists(
+        call.client_id, call.batch.center_id if call.batch else None
+    )
+    if lists:
+        system += prompt_section(lists)
+        fields = tool_schema["input_schema"]
+        choice = schema_fields(lists)
+        fields["properties"].update(choice)
+        fields["required"] = [*fields["required"], *choice]
 
     valid_outcomes = outcomes_for_workflow(workflow_code)
 
@@ -447,6 +462,15 @@ async def classify_transcript(
         "symptoms_reported": result.get("symptoms_reported") or [],
         **_extract_human_fields(result, call_outcome, call_at.date()),
         **_extract_loop_fields(result, call_outcome, call_at),
+        "setup_choice": (
+            chosen(
+                result,
+                lists,
+                lambda day: _valid_date(day, call_at.date(), "follow_up_date"),
+            )
+            if lists
+            else None
+        ),
         "model_used": f"{provider}/{model}",
     }
 
